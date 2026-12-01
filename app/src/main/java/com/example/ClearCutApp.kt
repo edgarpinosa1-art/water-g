@@ -56,4 +56,15 @@ class ClearCutApp : Application() {
             repository = repository
         )
     }
+
+    val onnxMiganInpainter: com.example.engine.ai.OnnxMiganInpainter by lazy {
+        com.example.engine.ai.OnnxMiganInpainter(
+            context = this,
+            okHttpClient = okHttpClient
+        )
+    }
+
+    val geminiImageInpainter: com.example.engine.ai.GeminiImageInpainter by lazy {
+        com.example.engine.ai.GeminiImageInpainter()
+    }
 }

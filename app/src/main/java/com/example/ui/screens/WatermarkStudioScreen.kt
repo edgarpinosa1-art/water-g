@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,16 +32,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddBox
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SaveAlt
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,9 +79,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.engine.ai.NeuralModelState
 import com.example.engine.inpaint.InpaintEngineMode
 import com.example.engine.inpaint.LoadedMediaKind
 import com.example.engine.inpaint.NormalizedBox
+import com.example.engine.inpaint.WatermarkMaskMode
 import com.example.ui.BoxCornerPreset
 import com.example.ui.StudioUiState
 import com.example.ui.components.InteractiveWatermarkCanvas
@@ -96,6 +102,9 @@ fun WatermarkStudioScreen(
     onRemoveSelectedBox: () -> Unit,
     onResetToOriginal: () -> Unit,
     onSetEngineMode: (InpaintEngineMode) -> Unit,
+    onDownloadNeuralModel: () -> Unit,
+    onImportNeuralModel: (Uri) -> Unit,
+    onSetMaskMode: (WatermarkMaskMode) -> Unit,
     onSetFeatherPx: (Int) -> Unit,
     onToggleBeforeAfter: (Boolean) -> Unit,
     onRunPreview: () -> Unit,
@@ -115,6 +124,10 @@ fun WatermarkStudioScreen(
     val anyFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri -> uri?.let(onLoadMediaUri) }
+
+    val onnxFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri -> uri?.let(onImportNeuralModel) }
 
     if (state.mediaInfo.kind != LoadedMediaKind.NONE && state.originalBitmap != null) {
         BackHandler {
@@ -152,6 +165,9 @@ fun WatermarkStudioScreen(
             onRemoveSelectedBox = onRemoveSelectedBox,
             onResetToOriginal = onResetToOriginal,
             onSetEngineMode = onSetEngineMode,
+            onDownloadNeuralModel = onDownloadNeuralModel,
+            onPickOnnxModel = { onnxFilePicker.launch(arrayOf("*/*")) },
+            onSetMaskMode = onSetMaskMode,
             onSetFeatherPx = onSetFeatherPx,
             onToggleBeforeAfter = onToggleBeforeAfter,
             onRunPreview = onRunPreview,
@@ -374,14 +390,14 @@ private fun StudioEmptyLanding(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "On-Device Open-Source Algorithms",
+                    text = "Dual AI Inpainting Engines",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "• LaMa-Style Hybrid AI: Multi-scale pyramid + exemplar texture synthesis\n" +
-                        "• Fast Telea FMM: Instant gradient marching for text & timestamps\n" +
-                        "• GPU Video Shader: Frame-by-frame OpenGL ES 2.0 inpainting with audio preserved",
+                    text = "• Offline Neural AI (MI-GAN ONNX): Deep learning inpainting 100% on-device\n" +
+                        "• Cloud Gemini AI: Generative reconstruction for complex backgrounds & portraits\n" +
+                        "• PatchMatch & GPU Shader: Instant offline exemplar texture synthesis & video export",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -455,6 +471,9 @@ private fun StudioWorkspace(
     onRemoveSelectedBox: () -> Unit,
     onResetToOriginal: () -> Unit,
     onSetEngineMode: (InpaintEngineMode) -> Unit,
+    onDownloadNeuralModel: () -> Unit,
+    onPickOnnxModel: () -> Unit,
+    onSetMaskMode: (WatermarkMaskMode) -> Unit,
     onSetFeatherPx: (Int) -> Unit,
     onToggleBeforeAfter: (Boolean) -> Unit,
     onRunPreview: () -> Unit,
@@ -525,6 +544,9 @@ private fun StudioWorkspace(
                         onRemoveSelectedBox = onRemoveSelectedBox,
                         onResetToOriginal = onResetToOriginal,
                         onSetEngineMode = onSetEngineMode,
+                        onDownloadNeuralModel = onDownloadNeuralModel,
+                        onPickOnnxModel = onPickOnnxModel,
+                        onSetMaskMode = onSetMaskMode,
                         onSetFeatherPx = onSetFeatherPx,
                         onToggleBeforeAfter = onToggleBeforeAfter,
                         onRunPreview = onRunPreview,
@@ -534,10 +556,10 @@ private fun StudioWorkspace(
                 }
             }
         } else {
-            // Mobile Portrait Layout: Canvas on top, Controls cleanly docked below
+            // Mobile Portrait Layout: Generous canvas on top, compact scrollable controls, pinned primary CTAs
             Column(
                 modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 WorkspaceTopHeader(
                     fileName = info.fileName,
@@ -558,6 +580,7 @@ private fun StudioWorkspace(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
+                        .heightIn(min = 220.dp)
                 )
 
                 if (info.kind == LoadedMediaKind.VIDEO && info.durationMs > 0L) {
@@ -571,23 +594,31 @@ private fun StudioWorkspace(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(max = 204.dp)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    WorkspaceControlsPanel(
+                    WorkspaceSecondaryControls(
                         state = state,
                         onApplyBoxPreset = onApplyBoxPreset,
                         onAddBox = onAddBox,
                         onRemoveSelectedBox = onRemoveSelectedBox,
                         onResetToOriginal = onResetToOriginal,
                         onSetEngineMode = onSetEngineMode,
+                        onDownloadNeuralModel = onDownloadNeuralModel,
+                        onPickOnnxModel = onPickOnnxModel,
+                        onSetMaskMode = onSetMaskMode,
                         onSetFeatherPx = onSetFeatherPx,
-                        onToggleBeforeAfter = onToggleBeforeAfter,
-                        onRunPreview = onRunPreview,
-                        onExportMedia = onExportMedia,
-                        onCancelVideoExport = onCancelVideoExport
+                        onToggleBeforeAfter = onToggleBeforeAfter
                     )
                 }
+
+                WorkspacePrimaryActions(
+                    state = state,
+                    onRunPreview = onRunPreview,
+                    onExportMedia = onExportMedia,
+                    onCancelVideoExport = onCancelVideoExport
+                )
             }
         }
     }
@@ -665,9 +696,9 @@ private fun VideoScrubberBar(
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 0.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = formatDurationMs(positionMs),
@@ -678,7 +709,9 @@ private fun VideoScrubberBar(
                 value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
                 onValueChange = { onSeek(it.toLong()) },
                 valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
             )
             Text(
                 text = formatDurationMs(durationMs),
@@ -697,15 +730,53 @@ private fun WorkspaceControlsPanel(
     onRemoveSelectedBox: () -> Unit,
     onResetToOriginal: () -> Unit,
     onSetEngineMode: (InpaintEngineMode) -> Unit,
+    onDownloadNeuralModel: () -> Unit,
+    onPickOnnxModel: () -> Unit,
+    onSetMaskMode: (WatermarkMaskMode) -> Unit,
     onSetFeatherPx: (Int) -> Unit,
     onToggleBeforeAfter: (Boolean) -> Unit,
     onRunPreview: () -> Unit,
     onExportMedia: () -> Unit,
     onCancelVideoExport: () -> Unit
 ) {
+    WorkspaceSecondaryControls(
+        state = state,
+        onApplyBoxPreset = onApplyBoxPreset,
+        onAddBox = onAddBox,
+        onRemoveSelectedBox = onRemoveSelectedBox,
+        onResetToOriginal = onResetToOriginal,
+        onSetEngineMode = onSetEngineMode,
+        onDownloadNeuralModel = onDownloadNeuralModel,
+        onPickOnnxModel = onPickOnnxModel,
+        onSetMaskMode = onSetMaskMode,
+        onSetFeatherPx = onSetFeatherPx,
+        onToggleBeforeAfter = onToggleBeforeAfter
+    )
+    WorkspacePrimaryActions(
+        state = state,
+        onRunPreview = onRunPreview,
+        onExportMedia = onExportMedia,
+        onCancelVideoExport = onCancelVideoExport
+    )
+}
+
+@Composable
+private fun WorkspaceSecondaryControls(
+    state: StudioUiState,
+    onApplyBoxPreset: (BoxCornerPreset) -> Unit,
+    onAddBox: () -> Unit,
+    onRemoveSelectedBox: () -> Unit,
+    onResetToOriginal: () -> Unit,
+    onSetEngineMode: (InpaintEngineMode) -> Unit,
+    onDownloadNeuralModel: () -> Unit,
+    onPickOnnxModel: () -> Unit,
+    onSetMaskMode: (WatermarkMaskMode) -> Unit,
+    onSetFeatherPx: (Int) -> Unit,
+    onToggleBeforeAfter: (Boolean) -> Unit
+) {
     val isVideo = state.mediaInfo.kind == LoadedMediaKind.VIDEO
 
-    // Box management toolbar
+    // Box management toolbar (concise labels + end breathing room so nothing clips)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -715,23 +786,27 @@ private fun WorkspaceControlsPanel(
     ) {
         FilledTonalButton(
             onClick = onAddBox,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            modifier = Modifier.testTag("add_box_button")
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier
+                .height(36.dp)
+                .testTag("add_box_button")
         ) {
             Icon(Icons.Rounded.AddBox, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Add Box (${state.boxes.size}/4)")
+            Spacer(Modifier.width(5.dp))
+            Text("Box (${state.boxes.size}/4)", maxLines = 1)
         }
 
         if (state.boxes.size > 1) {
             OutlinedButton(
                 onClick = onRemoveSelectedBox,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                modifier = Modifier.testTag("remove_box_button")
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .height(36.dp)
+                    .testTag("remove_box_button")
             ) {
                 Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Remove Box")
+                Text("Delete", maxLines = 1)
             }
         }
 
@@ -739,22 +814,31 @@ private fun WorkspaceControlsPanel(
             FilterChip(
                 selected = state.showBeforeAfterSlider,
                 onClick = { onToggleBeforeAfter(!state.showBeforeAfterSlider) },
-                label = { Text("Compare") },
+                label = { Text("Compare", maxLines = 1) },
                 leadingIcon = {
                     Icon(Icons.Rounded.Compare, contentDescription = null, modifier = Modifier.size(16.dp))
                 },
-                modifier = Modifier.testTag("compare_toggle_chip")
+                modifier = Modifier
+                    .height(36.dp)
+                    .testTag("compare_toggle_chip")
             )
 
-            TextButton(onClick = onResetToOriginal) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+            OutlinedButton(
+                onClick = onResetToOriginal,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .height(36.dp)
+                    .testTag("reset_original_button")
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Edit Box")
+                Text("Original", maxLines = 1)
             }
         }
+        Spacer(Modifier.width(8.dp))
     }
 
-    // Quick snap corner presets (drag/resize freely anytime after)
+    // Quick snap presets
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -771,12 +855,14 @@ private fun WorkspaceControlsPanel(
             FilterChip(
                 selected = false,
                 onClick = { onApplyBoxPreset(preset) },
-                label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) }
+                label = { Text(preset.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                modifier = Modifier.height(32.dp)
             )
         }
+        Spacer(Modifier.width(8.dp))
     }
 
-    // AI Engine Selector
+    // Compact AI Engine & Edge Blend Card
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = MaterialTheme.shapes.medium,
@@ -789,8 +875,8 @@ private fun WorkspaceControlsPanel(
             )
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -798,7 +884,7 @@ private fun WorkspaceControlsPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (isVideo) "OFFLINE GPU SHADER + FRAME AI" else "OPEN-SOURCE INPAINTING ENGINE",
+                    text = if (isVideo) "AI ENGINE (GPU EXPORT + FRAME AI)" else "AI INPAINTING ENGINE",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -809,30 +895,116 @@ private fun WorkspaceControlsPanel(
                 )
             }
 
-            if (!isVideo) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                InpaintEngineMode.entries.forEach { mode ->
+                    val selected = state.config.mode == mode
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSetEngineMode(mode) },
+                        leadingIcon = when (mode) {
+                            InpaintEngineMode.OFFLINE_NEURAL_AI -> {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Memory,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                            InpaintEngineMode.CLOUD_GEMINI_AI -> {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudQueue,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                            else -> null
+                        },
+                        label = { Text(mode.shortLabel, maxLines = 1) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = if (mode.isOffline) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.tertiaryContainer
+                            },
+                            selectedLabelColor = if (mode.isOffline) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.tertiary
+                            }
+                        ),
+                        modifier = Modifier
+                            .height(32.dp)
+                            .testTag("engine_mode_${mode.name.lowercase()}")
+                    )
+                }
+            }
+
+            if (state.config.mode == InpaintEngineMode.OFFLINE_NEURAL_AI) {
+                NeuralModelStatusBar(
+                    modelState = state.neuralModelState,
+                    onDownload = onDownloadNeuralModel,
+                    onImportOnnx = onPickOnnxModel
+                )
+            } else if (state.config.mode == InpaintEngineMode.CLOUD_GEMINI_AI) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.4f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    InpaintEngineMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = state.config.mode == mode,
-                            onClick = { onSetEngineMode(mode) },
-                            label = { Text(mode.shortLabel) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.primary
-                            )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudQueue,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Gemini Nano Banana 2.1 • Cloud AI (sends watermark region only)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    text = state.config.mode.description,
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "Mask:",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                WatermarkMaskMode.entries.forEach { mMode ->
+                    FilterChip(
+                        selected = state.config.maskMode == mMode,
+                        onClick = { onSetMaskMode(mMode) },
+                        label = { Text(mMode.shortLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.secondary
+                        ),
+                        modifier = Modifier
+                            .height(32.dp)
+                            .testTag("mask_mode_${mMode.name.lowercase()}")
+                    )
+                }
             }
 
             Row(
@@ -848,22 +1020,138 @@ private fun WorkspaceControlsPanel(
                     value = state.config.featherPx.toFloat(),
                     onValueChange = { onSetFeatherPx(it.roundToInt()) },
                     valueRange = 0f..14f,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(32.dp)
                 )
             }
         }
     }
+}
 
-    // Video Export Progress Card
+@Composable
+private fun NeuralModelStatusBar(
+    modelState: NeuralModelState,
+    onDownload: () -> Unit,
+    onImportOnnx: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        when (modelState) {
+            is NeuralModelState.Ready -> {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    val mb = modelState.sizeBytes / (1024f * 1024f)
+                    Text(
+                        text = "MI-GAN Ready (%.1f MB) • 100%% Offline ONNX".format(mb),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+            }
+            is NeuralModelState.Downloading -> {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val dlMb = modelState.downloadedBytes / (1024f * 1024f)
+                    val totalMb = modelState.totalBytes / (1024f * 1024f)
+                    Text(
+                        text = "Downloading MI-GAN ONNX (%.1f / %.1f MB)...".format(dlMb, totalMb),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    LinearProgressIndicator(
+                        progress = { modelState.progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                    )
+                }
+            }
+            is NeuralModelState.NotDownloaded,
+            is NeuralModelState.Error -> {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val msg = if (modelState is NeuralModelState.Error) {
+                        modelState.message
+                    } else {
+                        "Open-source MI-GAN (~28 MB) runs 100% offline once downloaded."
+                    }
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (modelState is NeuralModelState.Error) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = onDownload,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .height(32.dp)
+                                .testTag("download_migan_button")
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Download ~28MB", style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedButton(
+                            onClick = onImportOnnx,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .height(32.dp)
+                                .testTag("import_onnx_button")
+                        ) {
+                            Text("Import .onnx", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspacePrimaryActions(
+    state: StudioUiState,
+    onRunPreview: () -> Unit,
+    onExportMedia: () -> Unit,
+    onCancelVideoExport: () -> Unit
+) {
+    val isVideo = state.mediaInfo.kind == LoadedMediaKind.VIDEO
+
     AnimatedVisibility(visible = state.videoExportState.isExporting) {
         Surface(
             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
             shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 4.dp)
         ) {
             Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -900,7 +1188,6 @@ private fun WorkspaceControlsPanel(
         }
     }
 
-    // Primary Action Buttons
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -910,7 +1197,7 @@ private fun WorkspaceControlsPanel(
             enabled = !state.isProcessingFrame && !state.videoExportState.isExporting,
             modifier = Modifier
                 .weight(1f)
-                .height(50.dp)
+                .height(48.dp)
                 .testTag("remove_watermark_button"),
             shape = MaterialTheme.shapes.medium
         ) {
@@ -920,11 +1207,11 @@ private fun WorkspaceControlsPanel(
                     strokeWidth = 2.dp
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("Cleaning...")
+                Text("Cleaning...", maxLines = 1)
             } else {
                 Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(if (isVideo) "Preview Frame" else "Remove Now")
+                Text(if (isVideo) "Preview Frame" else "Remove Now", maxLines = 1)
             }
         }
 
@@ -937,13 +1224,13 @@ private fun WorkspaceControlsPanel(
             ),
             modifier = Modifier
                 .weight(1f)
-                .height(50.dp)
+                .height(48.dp)
                 .testTag("export_media_button"),
             shape = MaterialTheme.shapes.medium
         ) {
             Icon(Icons.Rounded.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text(if (isVideo) "Export Video" else "Save Clean")
+            Text(if (isVideo) "Export Video" else "Save Clean", maxLines = 1)
         }
     }
 }

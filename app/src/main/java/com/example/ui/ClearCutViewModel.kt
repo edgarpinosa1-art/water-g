@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.ClearCutApp
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.VaultMediaEntity
+import com.example.engine.ai.NeuralModelState
 import com.example.engine.inpaint.InpaintConfig
 import com.example.engine.inpaint.InpaintEngineMode
 import com.example.engine.inpaint.InpaintingEngine
@@ -18,6 +19,8 @@ import com.example.engine.inpaint.LoadedMediaKind
 import com.example.engine.inpaint.NormalizedBox
 import com.example.engine.inpaint.VideoExportState
 import com.example.engine.inpaint.VideoWatermarkProcessor
+import com.example.engine.inpaint.WatermarkMaskMode
+import kotlinx.coroutines.CancellationException
 import com.example.engine.mega.MegaAnalysisResult
 import com.example.engine.mega.MegaFolderEntry
 import com.example.engine.mega.MegaResolvedFile
@@ -59,6 +62,7 @@ data class StudioUiState(
     val showBeforeAfterSlider: Boolean = false,
     val videoPositionMs: Long = 0L,
     val videoExportState: VideoExportState = VideoExportState(),
+    val neuralModelState: NeuralModelState = NeuralModelState.NotDownloaded(),
     val snackbarMessage: String? = null
 )
 
@@ -81,8 +85,12 @@ class ClearCutViewModel(application: Application) : AndroidViewModel(application
     private val megaDownloader = app.megaTurboDownloader
     private val socialExtractor = app.socialMediaExtractor
     private val httpDownloader = app.httpTurboDownloader
+    private val onnxMiganInpainter = app.onnxMiganInpainter
+    private val geminiImageInpainter = app.geminiImageInpainter
 
-    private val _studioState = MutableStateFlow(StudioUiState())
+    private val _studioState = MutableStateFlow(
+        StudioUiState(neuralModelState = onnxMiganInpainter.modelState.value)
+    )
     val studioState: StateFlow<StudioUiState> = _studioState.asStateFlow()
 
     private val _downloaderState = MutableStateFlow(DownloaderUiState())
@@ -96,6 +104,16 @@ class ClearCutViewModel(application: Application) : AndroidViewModel(application
 
     private var videoExportJob: Job? = null
     private var frameExtractJob: Job? = null
+    private var previewJob: Job? = null
+    private var modelDownloadJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            onnxMiganInpainter.modelState.collect { mState ->
+                _studioState.update { it.copy(neuralModelState = mState) }
+            }
+        }
+    }
 
     fun consumeSnackbar() {
         _studioState.update { it.copy(snackbarMessage = null) }
@@ -267,6 +285,7 @@ class ClearCutViewModel(application: Application) : AndroidViewModel(application
     fun seekVideoFrame(positionMs: Long) {
         val info = _studioState.value.mediaInfo
         if (info.kind != LoadedMediaKind.VIDEO || info.uri == null) return
+        previewJob?.cancel()
         _studioState.update { it.copy(videoPositionMs = positionMs, processedBitmap = null, showBeforeAfterSlider = false) }
         frameExtractJob?.cancel()
         frameExtractJob = viewModelScope.launch(Dispatchers.IO) {
@@ -286,10 +305,15 @@ class ClearCutViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun updateBox(updated: NormalizedBox) {
+        val clamped = updated.clamped(0.015f)
         _studioState.update { state ->
+            val prev = state.boxes.firstOrNull { it.id == clamped.id }
+            val changed = prev == null || prev != clamped
             state.copy(
-                boxes = state.boxes.map { if (it.id == updated.id) updated.clamped(0.03f) else it },
-                selectedBoxId = updated.id
+                boxes = state.boxes.map { if (it.id == clamped.id) clamped else it },
+                selectedBoxId = clamped.id,
+                processedBitmap = if (changed) null else state.processedBitmap,
+                showBeforeAfterSlider = if (changed) false else state.showBeforeAfterSlider
             )
         }
     }
@@ -370,7 +394,55 @@ class ClearCutViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setEngineMode(mode: InpaintEngineMode) {
+        val hadPreview = _studioState.value.processedBitmap != null
         _studioState.update { it.copy(config = it.config.copy(mode = mode)) }
+        if (hadPreview) {
+            if (mode != InpaintEngineMode.OFFLINE_NEURAL_AI || onnxMiganInpainter.isModelReady()) {
+                runWatermarkRemovalPreview()
+            }
+        }
+    }
+
+    fun downloadOfflineNeuralModel() {
+        if (modelDownloadJob?.isActive == true) return
+        modelDownloadJob = viewModelScope.launch {
+            onnxMiganInpainter.downloadModel()
+            when (val res = onnxMiganInpainter.modelState.value) {
+                is NeuralModelState.Ready -> {
+                    _studioState.update {
+                        it.copy(snackbarMessage = "MI-GAN Neural AI model downloaded! Now runs 100% offline.")
+                    }
+                }
+                is NeuralModelState.Error -> {
+                    _studioState.update {
+                        it.copy(snackbarMessage = res.message)
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun importOfflineNeuralModel(uri: Uri) {
+        viewModelScope.launch {
+            val ok = onnxMiganInpainter.importModelFromUri(uri)
+            _studioState.update {
+                it.copy(
+                    snackbarMessage = if (ok) {
+                        "ONNX model imported! Neural AI is ready offline."
+                    } else {
+                        (onnxMiganInpainter.modelState.value as? NeuralModelState.Error)?.message
+                            ?: "Could not load selected ONNX model."
+                    }
+                )
+            }
+        }
+    }
+
+    fun setMaskMode(maskMode: WatermarkMaskMode) {
+        val hadPreview = _studioState.value.processedBitmap != null
+        _studioState.update { it.copy(config = it.config.copy(maskMode = maskMode)) }
+        if (hadPreview) runWatermarkRemovalPreview()
     }
 
     fun setFeatherPx(featherPx: Int) {
@@ -381,23 +453,60 @@ class ClearCutViewModel(application: Application) : AndroidViewModel(application
         _studioState.update { it.copy(showBeforeAfterSlider = enabled) }
     }
 
+    private suspend fun executeSelectedInpainter(
+        source: Bitmap,
+        boxes: List<NormalizedBox>,
+        config: InpaintConfig
+    ): Bitmap {
+        return when (config.mode) {
+            InpaintEngineMode.OFFLINE_NEURAL_AI -> {
+                onnxMiganInpainter.inpaintBitmap(source, boxes, config)
+            }
+            InpaintEngineMode.CLOUD_GEMINI_AI -> {
+                geminiImageInpainter.inpaintBitmap(source, boxes, config)
+            }
+            else -> {
+                InpaintingEngine.inpaintBitmap(source, boxes, config)
+            }
+        }
+    }
+
     fun runWatermarkRemovalPreview() {
         val state = _studioState.value
         val source = state.originalBitmap ?: return
         if (state.boxes.isEmpty()) return
 
-        viewModelScope.launch {
-            _studioState.update { it.copy(isProcessingFrame = true) }
-            val startMs = System.currentTimeMillis()
-            val cleaned = InpaintingEngine.inpaintBitmap(source, state.boxes, state.config)
-            val elapsed = System.currentTimeMillis() - startMs
+        if (state.config.mode == InpaintEngineMode.OFFLINE_NEURAL_AI && !onnxMiganInpainter.isModelReady()) {
             _studioState.update {
-                it.copy(
-                    processedBitmap = cleaned,
-                    isProcessingFrame = false,
-                    lastProcessMs = elapsed,
-                    showBeforeAfterSlider = true
-                )
+                it.copy(snackbarMessage = "Download the offline MI-GAN model (~28 MB) first to run Neural AI.")
+            }
+            return
+        }
+
+        previewJob?.cancel()
+        previewJob = viewModelScope.launch {
+            _studioState.update { it.copy(isProcessingFrame = true, snackbarMessage = null) }
+            try {
+                val startMs = System.currentTimeMillis()
+                val cleaned = executeSelectedInpainter(source, state.boxes, state.config)
+                val elapsed = System.currentTimeMillis() - startMs
+                _studioState.update {
+                    it.copy(
+                        processedBitmap = cleaned,
+                        isProcessingFrame = false,
+                        lastProcessMs = elapsed,
+                        showBeforeAfterSlider = false
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _studioState.update {
+                    it.copy(
+                        isProcessingFrame = false,
+                        snackbarMessage = e.localizedMessage ?: "AI watermark removal failed."
+                    )
+                }
             }
         }
     }
@@ -405,28 +514,48 @@ class ClearCutViewModel(application: Application) : AndroidViewModel(application
     fun exportCleanedMedia() {
         val state = _studioState.value
         if (state.mediaInfo.kind == LoadedMediaKind.IMAGE) {
+            if (state.processedBitmap == null &&
+                state.config.mode == InpaintEngineMode.OFFLINE_NEURAL_AI &&
+                !onnxMiganInpainter.isModelReady()
+            ) {
+                _studioState.update {
+                    it.copy(snackbarMessage = "Download the offline MI-GAN model (~28 MB) first to export with Neural AI.")
+                }
+                return
+            }
             viewModelScope.launch {
                 val base = state.originalBitmap ?: return@launch
-                _studioState.update { it.copy(isProcessingFrame = true) }
-                val startMs = System.currentTimeMillis()
-                val bitmapToSave = state.processedBitmap
-                    ?: InpaintingEngine.inpaintBitmap(base, state.boxes, state.config)
-                val elapsed = state.lastProcessMs ?: (System.currentTimeMillis() - startMs)
+                _studioState.update { it.copy(isProcessingFrame = true, snackbarMessage = null) }
+                try {
+                    val startMs = System.currentTimeMillis()
+                    val bitmapToSave = state.processedBitmap
+                        ?: executeSelectedInpainter(base, state.boxes, state.config)
+                    val elapsed = state.lastProcessMs ?: (System.currentTimeMillis() - startMs)
 
-                val saved = repository.saveCleanedBitmap(
-                    bitmap = bitmapToSave,
-                    baseName = state.mediaInfo.fileName.substringBeforeLast('.').ifBlank { "image" },
-                    engineMode = state.config.mode.shortLabel,
-                    processingTimeMs = elapsed
-                )
-                _studioState.update {
-                    it.copy(
-                        processedBitmap = bitmapToSave,
-                        isProcessingFrame = false,
-                        lastProcessMs = elapsed,
-                        showBeforeAfterSlider = true,
-                        snackbarMessage = "Saved ${saved.fileName} to Gallery & Vault!"
+                    val saved = repository.saveCleanedBitmap(
+                        bitmap = bitmapToSave,
+                        baseName = state.mediaInfo.fileName.substringBeforeLast('.').ifBlank { "image" },
+                        engineMode = state.config.mode.shortLabel,
+                        processingTimeMs = elapsed
                     )
+                    _studioState.update {
+                        it.copy(
+                            processedBitmap = bitmapToSave,
+                            isProcessingFrame = false,
+                            lastProcessMs = elapsed,
+                            showBeforeAfterSlider = false,
+                            snackbarMessage = "Saved ${saved.fileName} to Gallery & Vault!"
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _studioState.update {
+                        it.copy(
+                            isProcessingFrame = false,
+                            snackbarMessage = e.localizedMessage ?: "Failed to process and save image."
+                        )
+                    }
                 }
             }
         } else if (state.mediaInfo.kind == LoadedMediaKind.VIDEO) {
@@ -458,6 +587,7 @@ class ClearCutViewModel(application: Application) : AndroidViewModel(application
                     outputFile = tempOut,
                     boxes = state.boxes,
                     featherPx = state.config.featherPx,
+                    smartMask = state.config.maskMode == WatermarkMaskMode.SMART_TEXT_LOGO,
                     onProgress = { pct, label ->
                         _studioState.update { s ->
                             s.copy(
@@ -509,7 +639,10 @@ class ClearCutViewModel(application: Application) : AndroidViewModel(application
 
     fun clearStudioMedia() {
         videoExportJob?.cancel()
-        _studioState.update { StudioUiState() }
+        previewJob?.cancel()
+        _studioState.update {
+            StudioUiState(neuralModelState = onnxMiganInpainter.modelState.value)
+        }
     }
 
     // --- Unified Multi-Platform Turbo Downloader Actions ---

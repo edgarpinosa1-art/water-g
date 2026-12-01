@@ -52,6 +52,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.engine.ai.configureAppCheck
 import com.example.ui.ClearCutViewModel
 import com.example.ui.screens.MegaDownloaderScreen
 import com.example.ui.screens.VaultScreen
@@ -88,6 +89,7 @@ enum class AppTab(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb()),
             navigationBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb())
@@ -228,6 +230,9 @@ fun ClearCutRootScreen(
                             onRemoveSelectedBox = viewModel::removeSelectedBox,
                             onResetToOriginal = viewModel::resetToOriginal,
                             onSetEngineMode = viewModel::setEngineMode,
+                            onDownloadNeuralModel = viewModel::downloadOfflineNeuralModel,
+                            onImportNeuralModel = viewModel::importOfflineNeuralModel,
+                            onSetMaskMode = viewModel::setMaskMode,
                             onSetFeatherPx = viewModel::setFeatherPx,
                             onToggleBeforeAfter = viewModel::toggleBeforeAfterSlider,
                             onRunPreview = viewModel::runWatermarkRemovalPreview,

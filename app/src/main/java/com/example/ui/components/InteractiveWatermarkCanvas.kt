@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -15,10 +16,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CompareArrows
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -34,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -52,6 +54,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.engine.inpaint.NormalizedBox
 import kotlin.math.abs
@@ -73,9 +76,9 @@ private enum class DragTarget {
 }
 
 /**
- * Fully responsive, aspect-ratio-preserving canvas for ANY image/video resolution.
- * Supports smooth dragging, 8-handle resizing (corners + edges), multiple boxes,
- * and Before/After split comparison slider.
+ * Responsive aspect-ratio-preserving canvas for any image/video resolution.
+ * Supports smooth drag-to-move and 8-handle resize (4 corners + 4 edges) even into
+ * the dark letterbox padding around narrow portrait videos or thin watermark strips.
  */
 @Composable
 fun InteractiveWatermarkCanvas(
@@ -91,11 +94,12 @@ fun InteractiveWatermarkCanvas(
     val primaryColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.secondary
     val density = LocalDensity.current
-    val handleHitRadiusPx = with(density) { 24.dp.toPx() }
-    val minBoxFraction = 0.04f
+    val outerReachPx = with(density) { 24.dp.toPx() }
+    val minBoxFraction = 0.015f
 
     var splitFraction by remember { mutableFloatStateOf(0.5f) }
     var activeDragBoxId by remember { mutableStateOf<String?>(null) }
+    var isPeekingOriginal by remember { mutableStateOf(false) }
 
     val latestBoxes by rememberUpdatedState(boxes)
     val latestSelectedId by rememberUpdatedState(selectedBoxId)
@@ -106,9 +110,9 @@ fun InteractiveWatermarkCanvas(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(Color(0xFF07090E))
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(18.dp)),
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(16.dp)),
         contentAlignment = Alignment.Center
     ) {
         val availW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -119,25 +123,28 @@ fun InteractiveWatermarkCanvas(
         val scale = min(availW / imgW, availH / imgH)
         val renderW = (imgW * scale).roundToInt().coerceAtLeast(1)
         val renderH = (imgH * scale).roundToInt().coerceAtLeast(1)
+        val renderWF = renderW.toFloat()
+        val renderHF = renderH.toFloat()
+        val mediaLeft = (availW - renderWF) * 0.5f
+        val mediaTop = (availH - renderHF) * 0.5f
+
         val renderWdp = with(density) { renderW.toDp() }
         val renderHdp = with(density) { renderH.toDp() }
 
-        Box(
-            modifier = Modifier
-                .size(width = renderWdp, height = renderHdp)
-                .clipToBounds()
-                .testTag("watermark_media_canvas")
-        ) {
-            // Base layer: Original (or Before/After Split)
-            if (showBeforeAfterSlider && processedImageBitmap != null) {
-                // Full "After" image underneath
+        if (showBeforeAfterSlider && processedImageBitmap != null) {
+            // Centered Before / After Split Curtain
+            Box(
+                modifier = Modifier
+                    .size(width = renderWdp, height = renderHdp)
+                    .clipToBounds()
+                    .testTag("watermark_media_canvas")
+            ) {
                 Image(
                     bitmap = processedImageBitmap,
                     contentDescription = "Cleaned media preview",
                     contentScale = ContentScale.FillBounds,
                     modifier = Modifier.fillMaxSize()
                 )
-                // Clipped "Before" image on the left of splitFraction
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
@@ -145,10 +152,10 @@ fun InteractiveWatermarkCanvas(
                             awaitEachGesture {
                                 val down = awaitFirstDown()
                                 down.consume()
-                                splitFraction = (down.position.x / renderW.toFloat()).coerceIn(0.03f, 0.97f)
+                                splitFraction = (down.position.x / renderWF).coerceIn(0.03f, 0.97f)
                                 drag(down.id) { change ->
                                     change.consume()
-                                    splitFraction = (change.position.x / renderW.toFloat()).coerceIn(0.03f, 0.97f)
+                                    splitFraction = (change.position.x / renderWF).coerceIn(0.03f, 0.97f)
                                 }
                             }
                         }
@@ -157,13 +164,9 @@ fun InteractiveWatermarkCanvas(
                     clipRect(left = 0f, top = 0f, right = splitX, bottom = size.height) {
                         drawImage(
                             image = originalImageBitmap,
-                            dstSize = androidx.compose.ui.unit.IntSize(
-                                size.width.roundToInt(),
-                                size.height.roundToInt()
-                            )
+                            dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
                         )
                     }
-                    // Crisp split curtain line
                     drawLine(
                         color = Color.White,
                         start = Offset(splitX, 0f),
@@ -183,7 +186,6 @@ fun InteractiveWatermarkCanvas(
                     )
                 }
 
-                // Before / After floating tags
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -225,183 +227,227 @@ fun InteractiveWatermarkCanvas(
                         }
                     }
                 }
+            }
+        } else {
+            // Centered Media Layer (shows original while dragging or peeking, cleaned when previewed)
+            val displayedBitmap = if (processedImageBitmap != null && !isPeekingOriginal && activeDragBoxId == null) {
+                processedImageBitmap
             } else {
-                // Standard Editing View: Original (or processed preview if user toggled) + Interactive Drag/Resize Boxes
+                originalImageBitmap
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(width = renderWdp, height = renderHdp)
+                    .clipToBounds()
+                    .testTag("watermark_media_canvas")
+            ) {
                 Image(
-                    bitmap = processedImageBitmap ?: originalImageBitmap,
+                    bitmap = displayedBitmap,
                     contentDescription = "Media workspace",
                     contentScale = ContentScale.FillBounds,
                     modifier = Modifier.fillMaxSize()
                 )
+            }
 
-                // Stationary Gesture & Overlay Canvas — zero coordinate feedback jitter!
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("watermark_box_overlay")
-                        .pointerInput(renderW, renderH) {
-                            val wF = renderW.toFloat()
-                            val hF = renderH.toFloat()
+            // Full-container Interactive Overlay Canvas: handles reach cleanly into letterbox margins!
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("watermark_box_overlay")
+                    .pointerInput(renderW, renderH, mediaLeft, mediaTop) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val pos = down.position
+                            val currentBoxes = latestBoxes
 
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val pos = down.position
-                                val currentBoxes = latestBoxes
+                            var targetBox: NormalizedBox? = null
+                            var dragMode = DragTarget.NONE
 
-                                var targetBox: NormalizedBox? = null
-                                var dragMode = DragTarget.NONE
+                            val orderedBoxes = buildList {
+                                currentBoxes.firstOrNull { it.id == latestSelectedId }?.let { add(it) }
+                                currentBoxes.filter { it.id != latestSelectedId }.forEach { add(it) }
+                            }
 
-                                // Priority 1: Check 8 resize handles on selected box (or any box)
-                                val orderedForHandles = buildList {
-                                    currentBoxes.firstOrNull { it.id == latestSelectedId }?.let { add(it) }
-                                    currentBoxes.filter { it.id != latestSelectedId }.forEach { add(it) }
+                            for (box in orderedBoxes) {
+                                val boxRect = Rect(
+                                    left = mediaLeft + box.left * renderWF,
+                                    top = mediaTop + box.top * renderHF,
+                                    right = mediaLeft + box.right * renderWF,
+                                    bottom = mediaTop + box.bottom * renderHF
+                                )
+                                val detected = hitTestBoxInteraction(
+                                    pos = pos,
+                                    rect = boxRect,
+                                    outerReach = outerReachPx,
+                                    densityPx = density.density
+                                )
+                                if (detected != DragTarget.NONE) {
+                                    targetBox = box
+                                    dragMode = detected
+                                    break
                                 }
+                            }
 
-                                for (box in orderedForHandles) {
-                                    val rect = Rect(
-                                        box.left * wF,
-                                        box.top * hF,
-                                        box.right * wF,
-                                        box.bottom * hF
+                            val resolvedTarget = targetBox ?: return@awaitEachGesture
+
+                            down.consume()
+                            var working: NormalizedBox = resolvedTarget
+                            activeDragBoxId = working.id
+                            onBoxSelected(working.id)
+
+                            drag(down.id) { change ->
+                                change.consume()
+                                val delta = change.positionChange()
+                                val dx = delta.x / renderWF
+                                val dy = delta.y / renderHF
+
+                                working = when (dragMode) {
+                                    DragTarget.MOVE_BOX -> {
+                                        val bw = working.width
+                                        val bh = working.height
+                                        val newL = (working.left + dx).coerceIn(0f, 1f - bw)
+                                        val newT = (working.top + dy).coerceIn(0f, 1f - bh)
+                                        working.copy(
+                                            left = newL,
+                                            top = newT,
+                                            right = newL + bw,
+                                            bottom = newT + bh
+                                        )
+                                    }
+                                    DragTarget.HANDLE_TL -> working.copy(
+                                        left = (working.left + dx).coerceIn(0f, working.right - minBoxFraction),
+                                        top = (working.top + dy).coerceIn(0f, working.bottom - minBoxFraction)
                                     )
-                                    val detected = hitTestHandles(pos, rect, handleHitRadiusPx)
-                                    if (detected != DragTarget.NONE) {
-                                        targetBox = box
-                                        dragMode = detected
-                                        break
-                                    }
+                                    DragTarget.HANDLE_TR -> working.copy(
+                                        right = (working.right + dx).coerceIn(working.left + minBoxFraction, 1f),
+                                        top = (working.top + dy).coerceIn(0f, working.bottom - minBoxFraction)
+                                    )
+                                    DragTarget.HANDLE_BL -> working.copy(
+                                        left = (working.left + dx).coerceIn(0f, working.right - minBoxFraction),
+                                        bottom = (working.bottom + dy).coerceIn(working.top + minBoxFraction, 1f)
+                                    )
+                                    DragTarget.HANDLE_BR -> working.copy(
+                                        right = (working.right + dx).coerceIn(working.left + minBoxFraction, 1f),
+                                        bottom = (working.bottom + dy).coerceIn(working.top + minBoxFraction, 1f)
+                                    )
+                                    DragTarget.HANDLE_TOP -> working.copy(
+                                        top = (working.top + dy).coerceIn(0f, working.bottom - minBoxFraction)
+                                    )
+                                    DragTarget.HANDLE_BOTTOM -> working.copy(
+                                        bottom = (working.bottom + dy).coerceIn(working.top + minBoxFraction, 1f)
+                                    )
+                                    DragTarget.HANDLE_LEFT -> working.copy(
+                                        left = (working.left + dx).coerceIn(0f, working.right - minBoxFraction)
+                                    )
+                                    DragTarget.HANDLE_RIGHT -> working.copy(
+                                        right = (working.right + dx).coerceIn(working.left + minBoxFraction, 1f)
+                                    )
+                                    DragTarget.NONE -> working
                                 }
+                                onBoxUpdated(working)
+                            }
+                            activeDragBoxId = null
+                        }
+                    }
+            ) {
+                // Only dim outside the active box while actively positioning before preview (never hide cleaned preview!)
+                val showGuideScrim = processedImageBitmap == null || activeDragBoxId != null
+                val focused = boxes.firstOrNull { it.id == selectedBoxId } ?: boxes.firstOrNull()
+                if (showGuideScrim && focused != null) {
+                    val fl = mediaLeft + focused.left * renderWF
+                    val ft = mediaTop + focused.top * renderHF
+                    val fr = mediaLeft + focused.right * renderWF
+                    val fb = mediaTop + focused.bottom * renderHF
+                    val scrim = Color.Black.copy(alpha = 0.28f)
+                    drawRect(scrim, Offset(mediaLeft, mediaTop), Size(renderWF, ft - mediaTop))
+                    drawRect(scrim, Offset(mediaLeft, fb), Size(renderWF, (mediaTop + renderHF) - fb))
+                    drawRect(scrim, Offset(mediaLeft, ft), Size(fl - mediaLeft, fb - ft))
+                    drawRect(scrim, Offset(fr, ft), Size((mediaLeft + renderWF) - fr, fb - ft))
+                }
 
-                                // Priority 2: Check inside box body for moving
-                                if (targetBox == null) {
-                                    for (box in currentBoxes.asReversed()) {
-                                        val rect = Rect(
-                                            box.left * wF,
-                                            box.top * hF,
-                                            box.right * wF,
-                                            box.bottom * hF
-                                        )
-                                        if (rect.inflate(8f).contains(pos)) {
-                                            targetBox = box
-                                            dragMode = DragTarget.MOVE_BOX
-                                            break
-                                        }
-                                    }
-                                }
+                boxes.forEach { box ->
+                    val isSelected = box.id == selectedBoxId || boxes.size == 1
+                    drawWatermarkBox(
+                        box = box,
+                        mediaLeft = mediaLeft,
+                        mediaTop = mediaTop,
+                        mediaWidth = renderWF,
+                        mediaHeight = renderHF,
+                        isSelected = isSelected,
+                        isShowingCleanResult = processedImageBitmap != null && activeDragBoxId == null && !isPeekingOriginal,
+                        primaryColor = primaryColor,
+                        secondaryColor = secondaryColor
+                    )
+                }
+            }
 
-                                val resolvedTarget = targetBox ?: return@awaitEachGesture
+            // Live pixel size badge above active/selected box
+            val activeBox = boxes.firstOrNull { it.id == (activeDragBoxId ?: selectedBoxId) } ?: boxes.firstOrNull()
+            if (activeBox != null) {
+                val pxW = (activeBox.width * originalBitmap.width).roundToInt()
+                val pxH = (activeBox.height * originalBitmap.height).roundToInt()
+                val boxCenterX = (mediaLeft + (activeBox.left + activeBox.right) * 0.5f * renderWF).roundToInt()
+                val boxTopY = (mediaTop + activeBox.top * renderHF).roundToInt()
+                val badgeY = if (boxTopY > 68) boxTopY - 58 else (mediaTop + activeBox.bottom * renderHF).roundToInt() + 14
 
+                Surface(
+                    color = Color(0xEE0F172A),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset {
+                            IntOffset(
+                                x = (boxCenterX - 65).coerceIn(8, (availW - 140f).roundToInt().coerceAtLeast(8)),
+                                y = badgeY.coerceIn(8, (availH - 48f).roundToInt().coerceAtLeast(8))
+                            )
+                        }
+                        .border(1.dp, primaryColor.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                ) {
+                    Text(
+                        text = "${pxW}×${pxH} px",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = primaryColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            // Press-and-hold pill to peek at Before image without leaving Edit mode
+            if (processedImageBitmap != null) {
+                Surface(
+                    color = if (isPeekingOriginal) Color(0xEE0F172A) else secondaryColor.copy(alpha = 0.92f),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .testTag("hold_original_pill")
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown()
                                 down.consume()
-                                var working: NormalizedBox = resolvedTarget
-                                activeDragBoxId = working.id
-                                onBoxSelected(working.id)
-
-                                drag(down.id) { change ->
-                                    change.consume()
-                                    val delta = change.positionChange()
-                                    val dx = delta.x / wF
-                                    val dy = delta.y / hF
-
-                                    working = when (dragMode) {
-                                        DragTarget.MOVE_BOX -> {
-                                            val bw = working.width
-                                            val bh = working.height
-                                            val newL = (working.left + dx).coerceIn(0f, 1f - bw)
-                                            val newT = (working.top + dy).coerceIn(0f, 1f - bh)
-                                            working.copy(
-                                                left = newL,
-                                                top = newT,
-                                                right = newL + bw,
-                                                bottom = newT + bh
-                                            )
-                                        }
-                                        DragTarget.HANDLE_TL -> working.copy(
-                                            left = (working.left + dx).coerceIn(0f, working.right - minBoxFraction),
-                                            top = (working.top + dy).coerceIn(0f, working.bottom - minBoxFraction)
-                                        )
-                                        DragTarget.HANDLE_TR -> working.copy(
-                                            right = (working.right + dx).coerceIn(working.left + minBoxFraction, 1f),
-                                            top = (working.top + dy).coerceIn(0f, working.bottom - minBoxFraction)
-                                        )
-                                        DragTarget.HANDLE_BL -> working.copy(
-                                            left = (working.left + dx).coerceIn(0f, working.right - minBoxFraction),
-                                            bottom = (working.bottom + dy).coerceIn(working.top + minBoxFraction, 1f)
-                                        )
-                                        DragTarget.HANDLE_BR -> working.copy(
-                                            right = (working.right + dx).coerceIn(working.left + minBoxFraction, 1f),
-                                            bottom = (working.bottom + dy).coerceIn(working.top + minBoxFraction, 1f)
-                                        )
-                                        DragTarget.HANDLE_TOP -> working.copy(
-                                            top = (working.top + dy).coerceIn(0f, working.bottom - minBoxFraction)
-                                        )
-                                        DragTarget.HANDLE_BOTTOM -> working.copy(
-                                            bottom = (working.bottom + dy).coerceIn(working.top + minBoxFraction, 1f)
-                                        )
-                                        DragTarget.HANDLE_LEFT -> working.copy(
-                                            left = (working.left + dx).coerceIn(0f, working.right - minBoxFraction)
-                                        )
-                                        DragTarget.HANDLE_RIGHT -> working.copy(
-                                            right = (working.right + dx).coerceIn(working.left + minBoxFraction, 1f)
-                                        )
-                                        DragTarget.NONE -> working
-                                    }
-                                    onBoxUpdated(working)
-                                }
-                                activeDragBoxId = null
+                                isPeekingOriginal = true
+                                waitForUpOrCancellation()
+                                isPeekingOriginal = false
                             }
                         }
                 ) {
-                    // Draw subtle scrim outside the active/selected box to highlight target area
-                    val focused = boxes.firstOrNull { it.id == selectedBoxId } ?: boxes.firstOrNull()
-                    if (focused != null) {
-                        val fl = focused.left * size.width
-                        val ft = focused.top * size.height
-                        val fr = focused.right * size.width
-                        val fb = focused.bottom * size.height
-                        val scrim = Color.Black.copy(alpha = 0.34f)
-                        drawRect(scrim, Offset.Zero, Size(size.width, ft))
-                        drawRect(scrim, Offset(0f, fb), Size(size.width, size.height - fb))
-                        drawRect(scrim, Offset(0f, ft), Size(fl, fb - ft))
-                        drawRect(scrim, Offset(fr, ft), Size(size.width - fr, fb - ft))
-                    }
-
-                    boxes.forEach { box ->
-                        val isSelected = box.id == selectedBoxId || boxes.size == 1
-                        drawWatermarkBox(
-                            box = box,
-                            isSelected = isSelected,
-                            primaryColor = primaryColor,
-                            secondaryColor = secondaryColor
-                        )
-                    }
-                }
-
-                // Live pixel size badge above active/selected box
-                val activeBox = boxes.firstOrNull { it.id == (activeDragBoxId ?: selectedBoxId) } ?: boxes.firstOrNull()
-                if (activeBox != null) {
-                    val pxW = (activeBox.width * originalBitmap.width).roundToInt()
-                    val pxH = (activeBox.height * originalBitmap.height).roundToInt()
-                    val boxCenterX = ((activeBox.left + activeBox.right) * 0.5f * renderW).roundToInt()
-                    val boxTopY = (activeBox.top * renderH).roundToInt()
-                    val badgeY = if (boxTopY > 70) boxTopY - 62 else (activeBox.bottom * renderH).roundToInt() + 14
-
-                    Surface(
-                        color = Color(0xEE0F172A),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier
-                            .offset {
-                                IntOffset(
-                                    x = (boxCenterX - 95).coerceIn(8, (renderW - 190).coerceAtLeast(8)),
-                                    y = badgeY.coerceIn(8, (renderH - 52).coerceAtLeast(8))
-                                )
-                            }
-                            .border(1.dp, primaryColor.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Visibility,
+                            contentDescription = "Hold to see original",
+                            tint = if (isPeekingOriginal) Color.White else Color(0xFF00281B),
+                            modifier = Modifier.size(14.dp)
+                        )
                         Text(
-                            text = "${pxW}×${pxH} px",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = primaryColor,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            text = if (isPeekingOriginal) "ORIGINAL" else "HOLD: BEFORE",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isPeekingOriginal) Color.White else Color(0xFF00281B)
                         )
                     }
                 }
@@ -410,104 +456,168 @@ fun InteractiveWatermarkCanvas(
     }
 }
 
-private fun hitTestHandles(pos: Offset, rect: Rect, radius: Float): DragTarget {
+/**
+ * Outward-biased 8-handle hit tester:
+ * - Interior core of the box is strictly reserved for MOVE_BOX so even thin/small boxes can be dragged.
+ * - Corners and edges extend outward into `outerReach` (+ a modest inner lip) for effortless resizing.
+ */
+private fun hitTestBoxInteraction(
+    pos: Offset,
+    rect: Rect,
+    outerReach: Float,
+    densityPx: Float
+): DragTarget {
+    val w = rect.width
+    val h = rect.height
+    val innerX = min(10f * densityPx, w * 0.22f)
+    val innerY = min(10f * densityPx, h * 0.22f)
+
+    // 1. Check 4 corner handles (outward-biased so edges/core stay clear)
+    val cornerInnerX = min(14f * densityPx, w * 0.28f)
+    val cornerInnerY = min(14f * densityPx, h * 0.28f)
     val corners = listOf(
-        rect.topLeft to DragTarget.HANDLE_TL,
-        rect.topRight to DragTarget.HANDLE_TR,
-        rect.bottomLeft to DragTarget.HANDLE_BL,
-        rect.bottomRight to DragTarget.HANDLE_BR
+        Triple(rect.topLeft, DragTarget.HANDLE_TL, Pair(-outerReach..cornerInnerX, -outerReach..cornerInnerY)),
+        Triple(rect.topRight, DragTarget.HANDLE_TR, Pair(-cornerInnerX..outerReach, -outerReach..cornerInnerY)),
+        Triple(rect.bottomLeft, DragTarget.HANDLE_BL, Pair(-outerReach..cornerInnerX, -cornerInnerY..outerReach)),
+        Triple(rect.bottomRight, DragTarget.HANDLE_BR, Pair(-cornerInnerX..outerReach, -cornerInnerY..outerReach))
     )
-    var bestTarget = DragTarget.NONE
-    var bestDist = radius
-    for ((pt, target) in corners) {
-        val d = hypot(pos.x - pt.x, pos.y - pt.y)
-        if (d < bestDist) {
-            bestDist = d
-            bestTarget = target
+
+    var bestCorner = DragTarget.NONE
+    var bestCornerDist = Float.MAX_VALUE
+    for ((pt, target, ranges) in corners) {
+        val dx = pos.x - pt.x
+        val dy = pos.y - pt.y
+        if (dx in ranges.first && dy in ranges.second) {
+            val d = hypot(dx, dy)
+            if (d < bestCornerDist) {
+                bestCornerDist = d
+                bestCorner = target
+            }
         }
     }
-    if (bestTarget != DragTarget.NONE) return bestTarget
+    if (bestCorner != DragTarget.NONE) return bestCorner
 
-    val edges = listOf(
-        Offset(rect.center.x, rect.top) to DragTarget.HANDLE_TOP,
-        Offset(rect.center.x, rect.bottom) to DragTarget.HANDLE_BOTTOM,
-        Offset(rect.left, rect.center.y) to DragTarget.HANDLE_LEFT,
-        Offset(rect.right, rect.center.y) to DragTarget.HANDLE_RIGHT
+    // 2. Check safe interior core for MOVE_BOX
+    val core = Rect(
+        left = rect.left + innerX,
+        top = rect.top + innerY,
+        right = rect.right - innerX,
+        bottom = rect.bottom - innerY
     )
-    for ((pt, target) in edges) {
-        val d = hypot(pos.x - pt.x, pos.y - pt.y)
-        if (d < radius) return target
+    if (core.width > 0f && core.height > 0f && core.contains(pos)) {
+        return DragTarget.MOVE_BOX
     }
-    // Also allow grabbing near any edge segment directly for effortless resizing
-    if (pos.y in (rect.top - radius * 0.5f)..(rect.bottom + radius * 0.5f)) {
-        if (abs(pos.x - rect.left) < radius * 0.55f) return DragTarget.HANDLE_LEFT
-        if (abs(pos.x - rect.right) < radius * 0.55f) return DragTarget.HANDLE_RIGHT
+
+    // 3. Check 4 edge bars (extending outward `outerReach`, inward `innerX`/`innerY`)
+    var bestEdge = DragTarget.NONE
+    var bestEdgeDist = Float.MAX_VALUE
+
+    if (pos.x in (rect.left - outerReach * 0.35f)..(rect.right + outerReach * 0.35f)) {
+        if (pos.y in (rect.top - outerReach)..(rect.top + innerY)) {
+            val d = abs(pos.y - rect.top)
+            if (d < bestEdgeDist) {
+                bestEdgeDist = d
+                bestEdge = DragTarget.HANDLE_TOP
+            }
+        }
+        if (pos.y in (rect.bottom - innerY)..(rect.bottom + outerReach)) {
+            val d = abs(pos.y - rect.bottom)
+            if (d < bestEdgeDist) {
+                bestEdgeDist = d
+                bestEdge = DragTarget.HANDLE_BOTTOM
+            }
+        }
     }
-    if (pos.x in (rect.left - radius * 0.5f)..(rect.right + radius * 0.5f)) {
-        if (abs(pos.y - rect.top) < radius * 0.55f) return DragTarget.HANDLE_TOP
-        if (abs(pos.y - rect.bottom) < radius * 0.55f) return DragTarget.HANDLE_BOTTOM
+
+    if (pos.y in (rect.top - outerReach * 0.35f)..(rect.bottom + outerReach * 0.35f)) {
+        if (pos.x in (rect.left - outerReach)..(rect.left + innerX)) {
+            val d = abs(pos.x - rect.left)
+            if (d < bestEdgeDist) {
+                bestEdgeDist = d
+                bestEdge = DragTarget.HANDLE_LEFT
+            }
+        }
+        if (pos.x in (rect.right - innerX)..(rect.right + outerReach)) {
+            val d = abs(pos.x - rect.right)
+            if (d < bestEdgeDist) {
+                bestEdgeDist = d
+                bestEdge = DragTarget.HANDLE_RIGHT
+            }
+        }
     }
+
+    if (bestEdge != DragTarget.NONE) return bestEdge
+
+    // 4. Fallback move grab for ultra-tiny boxes
+    if (rect.inflate(4f * densityPx).contains(pos)) {
+        return DragTarget.MOVE_BOX
+    }
+
     return DragTarget.NONE
 }
 
 private fun DrawScope.drawWatermarkBox(
     box: NormalizedBox,
+    mediaLeft: Float,
+    mediaTop: Float,
+    mediaWidth: Float,
+    mediaHeight: Float,
     isSelected: Boolean,
+    isShowingCleanResult: Boolean,
     primaryColor: Color,
     secondaryColor: Color
 ) {
-    val l = box.left * size.width
-    val t = box.top * size.height
-    val r = box.right * size.width
-    val b = box.bottom * size.height
+    val l = mediaLeft + box.left * mediaWidth
+    val t = mediaTop + box.top * mediaHeight
+    val r = mediaLeft + box.right * mediaWidth
+    val b = mediaTop + box.bottom * mediaHeight
     val w = r - l
     val h = b - t
     val accent = if (isSelected) primaryColor else secondaryColor.copy(alpha = 0.85f)
 
-    // Subtle tint inside selection
-    drawRect(
-        color = accent.copy(alpha = if (isSelected) 0.14f else 0.08f),
-        topLeft = Offset(l, t),
-        size = Size(w, h)
-    )
+    // Keep box fill completely transparent once cleaned preview is displayed so user can inspect quality
+    if (!isShowingCleanResult) {
+        drawRect(
+            color = accent.copy(alpha = if (isSelected) 0.12f else 0.06f),
+            topLeft = Offset(l, t),
+            size = Size(w, h)
+        )
+    }
 
-    // Dashed inner outline
+    // Crisp dashed outline
     drawRect(
-        color = Color.White.copy(alpha = 0.85f),
+        color = Color.White.copy(alpha = if (isShowingCleanResult) 0.55f else 0.85f),
         topLeft = Offset(l, t),
         size = Size(w, h),
         style = Stroke(
-            width = 1.5.dp.toPx(),
+            width = 1.4.dp.toPx(),
             pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
         )
     )
 
     if (isSelected) {
-        // Rule-of-thirds faint crosshair inside box
-        drawLine(
-            color = accent.copy(alpha = 0.25f),
-            start = Offset(l + w / 2f, t),
-            end = Offset(l + w / 2f, b),
-            strokeWidth = 1.dp.toPx()
-        )
-        drawLine(
-            color = accent.copy(alpha = 0.25f),
-            start = Offset(l, t + h / 2f),
-            end = Offset(r, t + h / 2f),
-            strokeWidth = 1.dp.toPx()
-        )
+        if (!isShowingCleanResult) {
+            drawLine(
+                color = accent.copy(alpha = 0.25f),
+                start = Offset(l + w / 2f, t),
+                end = Offset(l + w / 2f, b),
+                strokeWidth = 1.dp.toPx()
+            )
+            drawLine(
+                color = accent.copy(alpha = 0.25f),
+                start = Offset(l, t + h / 2f),
+                end = Offset(r, t + h / 2f),
+                strokeWidth = 1.dp.toPx()
+            )
+        }
 
         // Precision L-corner brackets
-        val bracket = min(18.dp.toPx(), min(w, h) * 0.35f)
-        val strokeW = 3.2.dp.toPx()
+        val bracket = min(16.dp.toPx(), min(w, h) * 0.35f)
+        val strokeW = 3.dp.toPx()
         val cornersPath = Path().apply {
-            // Top-left
             moveTo(l, t + bracket); lineTo(l, t); lineTo(l + bracket, t)
-            // Top-right
             moveTo(r - bracket, t); lineTo(r, t); lineTo(r, t + bracket)
-            // Bottom-left
             moveTo(l, b - bracket); lineTo(l, b); lineTo(l + bracket, b)
-            // Bottom-right
             moveTo(r - bracket, b); lineTo(r, b); lineTo(r, b - bracket)
         }
         drawPath(
@@ -516,8 +626,8 @@ private fun DrawScope.drawWatermarkBox(
             style = Stroke(width = strokeW, cap = StrokeCap.Round)
         )
 
-        // 4 corner circular knobs + 4 edge pill knobs
-        val cornerRadius = 6.dp.toPx()
+        // 4 corner knobs
+        val cornerRadius = 6.5.dp.toPx()
         listOf(
             Offset(l, t),
             Offset(r, t),
@@ -527,37 +637,38 @@ private fun DrawScope.drawWatermarkBox(
             drawCircle(color = accent, radius = cornerRadius, center = pt)
             drawCircle(
                 color = Color(0xFF0A0D14),
-                radius = cornerRadius * 0.5f,
+                radius = cornerRadius * 0.45f,
                 center = pt
             )
         }
 
-        // Edge midpoints (width & height resize pills)
-        val pillLong = 14.dp.toPx()
+        // 4 edge resize pills
+        val pillLong = min(16.dp.toPx(), w * 0.32f).coerceAtLeast(8.dp.toPx())
+        val pillVert = min(16.dp.toPx(), h * 0.32f).coerceAtLeast(8.dp.toPx())
         val pillShort = 4.5.dp.toPx()
         drawRoundRect(
             color = Color.White,
             topLeft = Offset((l + r) / 2f - pillLong / 2f, t - pillShort / 2f),
             size = Size(pillLong, pillShort),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(pillShort)
+            cornerRadius = CornerRadius(pillShort)
         )
         drawRoundRect(
             color = Color.White,
             topLeft = Offset((l + r) / 2f - pillLong / 2f, b - pillShort / 2f),
             size = Size(pillLong, pillShort),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(pillShort)
+            cornerRadius = CornerRadius(pillShort)
         )
         drawRoundRect(
             color = Color.White,
-            topLeft = Offset(l - pillShort / 2f, (t + b) / 2f - pillLong / 2f),
-            size = Size(pillShort, pillLong),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(pillShort)
+            topLeft = Offset(l - pillShort / 2f, (t + b) / 2f - pillVert / 2f),
+            size = Size(pillShort, pillVert),
+            cornerRadius = CornerRadius(pillShort)
         )
         drawRoundRect(
             color = Color.White,
-            topLeft = Offset(r - pillShort / 2f, (t + b) / 2f - pillLong / 2f),
-            size = Size(pillShort, pillLong),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(pillShort)
+            topLeft = Offset(r - pillShort / 2f, (t + b) / 2f - pillVert / 2f),
+            size = Size(pillShort, pillVert),
+            cornerRadius = CornerRadius(pillShort)
         )
     }
 }

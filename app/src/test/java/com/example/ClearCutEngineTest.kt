@@ -1,5 +1,8 @@
 package com.example
 
+import com.example.engine.ai.OnnxMiganInpainter
+import com.example.engine.inpaint.InpaintEngineMode
+import com.example.engine.inpaint.InpaintingEngine
 import com.example.engine.inpaint.NormalizedBox
 import com.example.engine.inpaint.mapDisplayBoxToRawTopLeft
 import com.example.engine.mega.MegaCrypto
@@ -137,5 +140,136 @@ class ClearCutEngineTest {
         val igRes = SocialMediaExtractor.parseInstagramHtml(igHtml, "https://www.instagram.com/reel/Abc123/", "Abc123")
         assertNotNull(igRes)
         assertEquals("https://scontent.cdninstagram.com/v/reel.mp4?x=1&y=2", igRes!!.streams.first().url)
+    }
+
+    @Test
+    fun inpaintRoi_blendsMultiColorBackgroundWithoutBlackPixels() {
+        val w = 160
+        val h = 110
+        val pixels = IntArray(w * h)
+        val mask = BooleanArray(w * h)
+
+        val skyBlue = (0xFF shl 24) or (165 shl 16) or (205 shl 8) or 245
+        val warmBeige = (0xFF shl 24) or (210 shl 16) or (175 shl 8) or 140
+        val watermarkWhite = (0xFF shl 24) or (255 shl 16) or (255 shl 8) or 255
+
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = y * w + x
+                val inMask = x in 32 until 128 && y in 36 until 74
+                mask[idx] = inMask
+                pixels[idx] = when {
+                    inMask -> watermarkWhite
+                    x < w / 2 -> skyBlue
+                    else -> warmBeige
+                }
+            }
+        }
+
+        for (mode in InpaintEngineMode.entries) {
+            val result = InpaintingEngine.processRoiInpaint(
+                pixels = pixels,
+                mask = mask,
+                width = w,
+                height = h,
+                mode = mode,
+                patchRadius = 2
+            )
+
+            for (y in 36 until 74) {
+                for (x in 32 until 128) {
+                    val c = result[y * w + x]
+                    val r = (c ushr 16) and 0xFF
+                    val g = (c ushr 8) and 0xFF
+                    val b = c and 0xFF
+                    assertTrue(
+                        "Mode $mode produced near-black pixel ($r,$g,$b) at ($x,$y)",
+                        r > 100 && g > 100 && b > 90
+                    )
+                }
+            }
+
+            // Left interior should lean toward skyBlue (B > R), right interior toward warmBeige (R > B)
+            val leftSample = result[55 * w + 48]
+            val leftR = (leftSample ushr 16) and 0xFF
+            val leftB = leftSample and 0xFF
+            assertTrue("Mode $mode left side should preserve blue tone", leftB > leftR)
+
+            val rightSample = result[55 * w + 112]
+            val rightR = (rightSample ushr 16) and 0xFF
+            val rightB = rightSample and 0xFF
+            assertTrue("Mode $mode right side should preserve beige tone", rightR > rightB)
+        }
+    }
+
+    @Test
+    fun smartMask_isolatesTextStrokesAndPreservesTexturedBackground() {
+        val w = 140
+        val h = 90
+        val pixels = IntArray(w * h)
+        val boxMask = BooleanArray(w * h)
+
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = y * w + x
+                val stripe = ((x + y) % 6) * 4 // gentle fabric weave texture
+                val bg = (0xFF shl 24) or ((135 + stripe) shl 16) or ((185 + stripe) shl 8) or (230 + stripe)
+                val inBox = x in 20 until 120 && y in 24 until 66
+                boxMask[idx] = inBox
+
+                // Simulated watermark stroke band inside box (y 42..46, x 35..105)
+                val isTextStroke = y in 42..45 && x in 35..104
+                pixels[idx] = if (isTextStroke) {
+                    (0xFF shl 24) or (250 shl 16) or (250 shl 8) or 250
+                } else {
+                    bg
+                }
+            }
+        }
+
+        val refined = InpaintingEngine.detectWatermarkStrokesMask(
+            pixels = pixels,
+            boxMask = boxMask,
+            width = w,
+            height = h,
+            bx0 = 20,
+            by0 = 24,
+            bx1 = 120,
+            by1 = 66
+        )
+
+        // Text stroke center must be masked
+        assertTrue("Text stroke must be masked", refined[43 * w + 70])
+        // Clean textured fabric inside the box away from the stroke must remain unmasked (preserved!)
+        assertTrue("Clean fabric inside box should remain unmasked", !refined[28 * w + 70])
+        assertTrue("Clean fabric below text inside box should remain unmasked", !refined[60 * w + 70])
+    }
+
+    @Test
+    fun miganTensorPacking_followsUint8ChwAndKeepEraseMaskContract() {
+        val w = 4
+        val h = 3
+        val pixels = IntArray(w * h) { i ->
+            val r = (i * 15) and 0xFF
+            val g = (i * 20 + 10) and 0xFF
+            val b = (i * 25 + 5) and 0xFF
+            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        val mask = BooleanArray(w * h) { i -> i == 5 || i == 6 }
+
+        val (imgBuf, maskBuf) = OnnxMiganInpainter.packMiganPipelineInputs(pixels, mask, w, h)
+        assertEquals(3 * w * h, imgBuf.remaining())
+        assertEquals(w * h, maskBuf.remaining())
+
+        // Mask convention: 0 = watermark pixel to fill, 255 = known pixel to keep
+        assertEquals(0xFF, maskBuf.get(0).toInt() and 0xFF)
+        assertEquals(0, maskBuf.get(5).toInt() and 0xFF)
+        assertEquals(0, maskBuf.get(6).toInt() and 0xFF)
+
+        val unpacked = OnnxMiganInpainter.unpackMiganPipelineUint8Output(imgBuf, w, h)
+        assertArrayEquals(pixels, unpacked)
+
+        assertTrue(InpaintEngineMode.entries.contains(InpaintEngineMode.OFFLINE_NEURAL_AI))
+        assertTrue(InpaintEngineMode.entries.contains(InpaintEngineMode.CLOUD_GEMINI_AI))
     }
 }
