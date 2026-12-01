@@ -18,19 +18,18 @@ import java.io.FileOutputStream
 
 class ClearCutRepository(
     private val context: Context,
-    private val downloadDao: DownloadDao,
-    private val vaultDao: VaultDao
+    private val dbHelper: ClearCutLocalDbHelper
 ) {
-    val downloads: Flow<List<DownloadTaskEntity>> = downloadDao.observeAllDownloads()
-    val vaultMedia: Flow<List<VaultMediaEntity>> = vaultDao.observeAllMedia()
+    val downloads: Flow<List<DownloadTaskEntity>> = dbHelper.observeAllDownloads()
+    val vaultMedia: Flow<List<VaultMediaEntity>> = dbHelper.observeAllVaultMedia()
 
     fun getVaultDir(): File = File(context.filesDir, "clearcut_vault").apply { mkdirs() }
     fun getDownloadsDir(): File = File(context.filesDir, "mega_downloads").apply { mkdirs() }
     fun getTempDir(): File = File(context.cacheDir, "clearcut_temp").apply { mkdirs() }
 
-    suspend fun getDownloadById(id: String): DownloadTaskEntity? = downloadDao.getById(id)
+    suspend fun getDownloadById(id: String): DownloadTaskEntity? = dbHelper.getDownloadById(id)
 
-    suspend fun upsertDownload(task: DownloadTaskEntity) = downloadDao.upsert(task)
+    suspend fun upsertDownload(task: DownloadTaskEntity) = dbHelper.upsertDownload(task)
 
     suspend fun deleteDownload(task: DownloadTaskEntity) {
         withContext(Dispatchers.IO) {
@@ -40,10 +39,10 @@ class ClearCutRepository(
             File(getTempDir(), "${task.id}.part").delete()
             File(getTempDir(), "${task.id}.chunks").delete()
         }
-        downloadDao.deleteById(task.id)
+        dbHelper.deleteDownloadById(task.id)
     }
 
-    suspend fun clearCompletedDownloads() = downloadDao.clearCompleted()
+    suspend fun clearCompletedDownloads() = dbHelper.clearCompletedDownloads()
 
     suspend fun saveCleanedBitmap(
         bitmap: Bitmap,
@@ -68,7 +67,7 @@ class ClearCutRepository(
             localPath = localFile.absolutePath,
             contentUri = galleryUri?.toString()
         )
-        val id = vaultDao.insert(entity)
+        val id = dbHelper.insertVaultItem(entity)
         entity.copy(id = id)
     }
 
@@ -96,7 +95,7 @@ class ClearCutRepository(
             localPath = localFile.absolutePath,
             contentUri = galleryUri?.toString()
         )
-        val id = vaultDao.insert(entity)
+        val id = dbHelper.insertVaultItem(entity)
         entity.copy(id = id)
     }
 
@@ -104,7 +103,7 @@ class ClearCutRepository(
         withContext(Dispatchers.IO) {
             runCatching { File(item.localPath).delete() }
         }
-        vaultDao.deleteById(item.id)
+        dbHelper.deleteVaultById(item.id)
     }
 
     fun exportFileToDownloadsMediaStore(sourceFile: File, fileName: String, mimeType: String): Uri? {

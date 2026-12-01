@@ -1,8 +1,5 @@
 package com.example.data.local
 
-import androidx.room.Entity
-import androidx.room.PrimaryKey
-
 enum class DownloadStatus {
     QUEUED,
     ANALYZING,
@@ -17,9 +14,8 @@ enum class VaultMediaType {
     VIDEO
 }
 
-@Entity(tableName = "download_tasks")
 data class DownloadTaskEntity(
-    @PrimaryKey val id: String,
+    val id: String,
     val megaUrl: String,
     val fileId: String,
     val nodeId: String?,
@@ -39,9 +35,8 @@ data class DownloadTaskEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "vault_media")
 data class VaultMediaEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val id: Long = 0L,
     val fileName: String,
     val mediaType: String,
     val engineMode: String,

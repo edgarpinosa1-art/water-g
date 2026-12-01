@@ -1,7 +1,7 @@
 package com.example
 
 import android.app.Application
-import com.example.data.local.ClearCutDatabase
+import com.example.data.local.ClearCutLocalDbHelper
 import com.example.data.local.ClearCutRepository
 import com.example.engine.mega.MegaApiClient
 import com.example.engine.mega.MegaTurboDownloader
@@ -11,8 +11,8 @@ import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 class ClearCutApp : Application() {
-    val database: ClearCutDatabase by lazy {
-        ClearCutDatabase.getInstance(this)
+    val dbHelper: ClearCutLocalDbHelper by lazy {
+        ClearCutLocalDbHelper.getInstance(this)
     }
 
     val okHttpClient: OkHttpClient by lazy {
@@ -29,8 +29,7 @@ class ClearCutApp : Application() {
     val repository: ClearCutRepository by lazy {
         ClearCutRepository(
             context = this,
-            downloadDao = database.downloadDao(),
-            vaultDao = database.vaultDao()
+            dbHelper = dbHelper
         )
     }
 
