@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">ClearCut</string>
+    <string name="nav_studio">Studio</string>
+    <string name="nav_mega">Downloader</string>
+    <string name="nav_vault">Vault</string>
+    <string name="offline_badge">100% OFFLINE AI</string>
+    <string name="studio_title">Watermark Studio</string>
+    <string name="studio_subtitle">Drag &amp; resize the box over any watermark — private &amp; offline on your device.</string>
+    <string name="pick_image">Pick Image</string>
+    <string name="pick_video">Pick Video</string>
+    <string name="pick_any_file">Any Format</string>
+    <string name="try_sample">Try Sample</string>
+    <string name="remove_watermark">Remove Watermark</string>
+    <string name="export_result">Save to Gallery</string>
+    <string name="share_result">Share</string>
+    <string name="add_box">Add Box</string>
+    <string name="reset_boxes">Reset</string>
+    <string name="mega_title">Turbo Downloader</string>
+    <string name="mega_subtitle">Paste any MEGA.nz, YouTube, TikTok, Instagram, Facebook, or Pinterest link for multi-stream fast download.</string>
+    <string name="mega_url_hint">Paste MEGA, YouTube, TikTok, IG, FB, or Pinterest URL...</string>
+    <string name="mega_fetch">Analyze Link</string>
+    <string name="mega_download_now">Turbo Download</string>
+    <string name="vault_title">Saved Vault</string>
+    <string name="vault_subtitle">Cleaned media &amp; fast downloads stored privately on your device.</string>
+</resources>
