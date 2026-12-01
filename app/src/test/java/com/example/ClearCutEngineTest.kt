@@ -1,5 +1,7 @@
 package com.example
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import com.example.engine.ai.OnnxMiganInpainter
 import com.example.engine.inpaint.InpaintEngineMode
 import com.example.engine.inpaint.InpaintingEngine
@@ -14,6 +16,8 @@ import com.example.engine.music.MusicPresets
 import com.example.engine.music.SynthInstrumentPreset
 import com.example.engine.social.SocialMediaExtractor
 import com.example.engine.social.SocialPlatform
+import com.example.ui.components.BoxDragTarget
+import com.example.ui.components.BoxGestureMath
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import org.junit.Assert.assertArrayEquals
@@ -330,5 +334,54 @@ class ClearCutEngineTest {
         } finally {
             tempWav.delete()
         }
+    }
+
+    @Test
+    fun boxGestureMath_supportsSmallBoxMoveGripCornerResizeAndTwoFingerPinch() {
+        val densityPx = 3f
+        val outerReach = 28f * densityPx
+        // Small box: 90px x 48px
+        val smallRect = Rect(200f, 300f, 290f, 348f)
+        val gripRect = BoxGestureMath.moveGripRectForBox(smallRect, 1000f, 800f, densityPx)
+
+        // 1. Interior center of small box must always MOVE (never stolen by corners)
+        assertEquals(
+            BoxDragTarget.MOVE_BOX,
+            BoxGestureMath.hitTestBoxInteraction(smallRect.center, smallRect, gripRect, outerReach, densityPx)
+        )
+
+        // 2. External Move Grip Pill must always MOVE
+        assertEquals(
+            BoxDragTarget.MOVE_BOX,
+            BoxGestureMath.hitTestBoxInteraction(gripRect.center, smallRect, gripRect, outerReach, densityPx)
+        )
+
+        // 3. Outward corner & edge grabs must resize properly
+        assertEquals(
+            BoxDragTarget.HANDLE_BR,
+            BoxGestureMath.hitTestBoxInteraction(Offset(smallRect.right + 18f, smallRect.bottom + 18f), smallRect, gripRect, outerReach, densityPx)
+        )
+        assertEquals(
+            BoxDragTarget.HANDLE_TOP,
+            BoxGestureMath.hitTestBoxInteraction(Offset(smallRect.center.x, smallRect.top - 16f), smallRect, gripRect, outerReach, densityPx)
+        )
+
+        // 4. Drag math moves and resizes cleanly
+        val box = NormalizedBox("b1", 0.4f, 0.4f, 0.6f, 0.6f)
+        val moved = BoxGestureMath.applySinglePointerDrag(box, BoxDragTarget.MOVE_BOX, 0.1f, -0.1f)
+        assertEquals(0.5f, moved.left, 0.001f)
+        assertEquals(0.3f, moved.top, 0.001f)
+        assertEquals(0.2f, moved.width, 0.001f)
+
+        val shrunk = BoxGestureMath.applyTwoFingerPinch(
+            box = box,
+            panDxNorm = 0f,
+            panDyNorm = 0f,
+            spanDeltaXNorm = -0.1f,
+            spanDeltaYNorm = -0.1f
+        )
+        assertEquals(0.1f, shrunk.width, 0.001f)
+        assertEquals(0.1f, shrunk.height, 0.001f)
+        assertEquals(0.5f, (shrunk.left + shrunk.right) * 0.5f, 0.001f)
     }
 }

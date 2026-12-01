@@ -48,13 +48,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-enum class BoxCornerPreset(val label: String, val left: Float, val top: Float, val right: Float, val bottom: Float) {
-    BOTTOM_RIGHT("Bottom-Right", 0.58f, 0.78f, 0.96f, 0.94f),
-    TOP_LEFT("Top-Left", 0.04f, 0.05f, 0.40f, 0.20f),
-    BOTTOM_CENTER("Bottom-Center", 0.24f, 0.80f, 0.76f, 0.95f),
-    CENTER("Center", 0.25f, 0.38f, 0.75f, 0.62f)
-}
-
 data class StudioUiState(
     val mediaInfo: LoadedMediaInfo = LoadedMediaInfo(),
     val originalBitmap: Bitmap? = null,
@@ -360,7 +353,7 @@ class ClearCutViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun updateBox(updated: NormalizedBox) {
-        val clamped = updated.clamped(0.015f)
+        val clamped = updated.clamped(0.012f)
         _studioState.update { state ->
             val prev = state.boxes.firstOrNull { it.id == clamped.id }
             val changed = prev == null || prev != clamped
@@ -377,19 +370,42 @@ class ClearCutViewModel(application: Application) : AndroidViewModel(application
         _studioState.update { it.copy(selectedBoxId = boxId) }
     }
 
-    fun applyBoxPreset(preset: BoxCornerPreset) {
+    fun nudgeSelectedBox(dx: Float, dy: Float) {
         _studioState.update { state ->
             val targetId = state.selectedBoxId ?: state.boxes.firstOrNull()?.id ?: return@update state
             state.copy(
-                boxes = state.boxes.map {
-                    if (it.id == targetId) {
-                        it.copy(
-                            left = preset.left,
-                            top = preset.top,
-                            right = preset.right,
-                            bottom = preset.bottom
+                boxes = state.boxes.map { box ->
+                    if (box.id == targetId) {
+                        val bw = box.width
+                        val bh = box.height
+                        val newL = (box.left + dx).coerceIn(0f, 1f - bw)
+                        val newT = (box.top + dy).coerceIn(0f, 1f - bh)
+                        box.copy(left = newL, top = newT, right = newL + bw, bottom = newT + bh)
+                    } else box
+                },
+                processedBitmap = null,
+                showBeforeAfterSlider = false
+            )
+        }
+    }
+
+    fun resizeSelectedBox(dw: Float, dh: Float) {
+        _studioState.update { state ->
+            val targetId = state.selectedBoxId ?: state.boxes.firstOrNull()?.id ?: return@update state
+            state.copy(
+                boxes = state.boxes.map { box ->
+                    if (box.id == targetId) {
+                        val newW = (box.width + dw).coerceIn(0.012f, 1f)
+                        val newH = (box.height + dh).coerceIn(0.012f, 1f)
+                        val cx = ((box.left + box.right) * 0.5f).coerceIn(newW * 0.5f, 1f - newW * 0.5f)
+                        val cy = ((box.top + box.bottom) * 0.5f).coerceIn(newH * 0.5f, 1f - newH * 0.5f)
+                        box.copy(
+                            left = cx - newW * 0.5f,
+                            top = cy - newH * 0.5f,
+                            right = cx + newW * 0.5f,
+                            bottom = cy + newH * 0.5f
                         )
-                    } else it
+                    } else box
                 },
                 processedBitmap = null,
                 showBeforeAfterSlider = false

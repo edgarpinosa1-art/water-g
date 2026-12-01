@@ -40,11 +40,16 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -65,6 +70,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -84,7 +93,6 @@ import com.example.engine.inpaint.InpaintEngineMode
 import com.example.engine.inpaint.LoadedMediaKind
 import com.example.engine.inpaint.NormalizedBox
 import com.example.engine.inpaint.WatermarkMaskMode
-import com.example.ui.BoxCornerPreset
 import com.example.ui.StudioUiState
 import com.example.ui.components.InteractiveWatermarkCanvas
 import kotlin.math.roundToInt
@@ -97,7 +105,8 @@ fun WatermarkStudioScreen(
     onSeekVideoFrame: (Long) -> Unit,
     onBoxUpdated: (NormalizedBox) -> Unit,
     onBoxSelected: (String) -> Unit,
-    onApplyBoxPreset: (BoxCornerPreset) -> Unit,
+    onNudgeBox: (Float, Float) -> Unit,
+    onResizeBox: (Float, Float) -> Unit,
     onAddBox: () -> Unit,
     onRemoveSelectedBox: () -> Unit,
     onResetToOriginal: () -> Unit,
@@ -160,7 +169,8 @@ fun WatermarkStudioScreen(
             onSeekVideoFrame = onSeekVideoFrame,
             onBoxUpdated = onBoxUpdated,
             onBoxSelected = onBoxSelected,
-            onApplyBoxPreset = onApplyBoxPreset,
+            onNudgeBox = onNudgeBox,
+            onResizeBox = onResizeBox,
             onAddBox = onAddBox,
             onRemoveSelectedBox = onRemoveSelectedBox,
             onResetToOriginal = onResetToOriginal,
@@ -466,7 +476,8 @@ private fun StudioWorkspace(
     onSeekVideoFrame: (Long) -> Unit,
     onBoxUpdated: (NormalizedBox) -> Unit,
     onBoxSelected: (String) -> Unit,
-    onApplyBoxPreset: (BoxCornerPreset) -> Unit,
+    onNudgeBox: (Float, Float) -> Unit,
+    onResizeBox: (Float, Float) -> Unit,
     onAddBox: () -> Unit,
     onRemoveSelectedBox: () -> Unit,
     onResetToOriginal: () -> Unit,
@@ -539,7 +550,8 @@ private fun StudioWorkspace(
                 ) {
                     WorkspaceControlsPanel(
                         state = state,
-                        onApplyBoxPreset = onApplyBoxPreset,
+                        onNudgeBox = onNudgeBox,
+                        onResizeBox = onResizeBox,
                         onAddBox = onAddBox,
                         onRemoveSelectedBox = onRemoveSelectedBox,
                         onResetToOriginal = onResetToOriginal,
@@ -600,7 +612,8 @@ private fun StudioWorkspace(
                 ) {
                     WorkspaceSecondaryControls(
                         state = state,
-                        onApplyBoxPreset = onApplyBoxPreset,
+                        onNudgeBox = onNudgeBox,
+                        onResizeBox = onResizeBox,
                         onAddBox = onAddBox,
                         onRemoveSelectedBox = onRemoveSelectedBox,
                         onResetToOriginal = onResetToOriginal,
@@ -725,7 +738,8 @@ private fun VideoScrubberBar(
 @Composable
 private fun WorkspaceControlsPanel(
     state: StudioUiState,
-    onApplyBoxPreset: (BoxCornerPreset) -> Unit,
+    onNudgeBox: (Float, Float) -> Unit,
+    onResizeBox: (Float, Float) -> Unit,
     onAddBox: () -> Unit,
     onRemoveSelectedBox: () -> Unit,
     onResetToOriginal: () -> Unit,
@@ -741,7 +755,8 @@ private fun WorkspaceControlsPanel(
 ) {
     WorkspaceSecondaryControls(
         state = state,
-        onApplyBoxPreset = onApplyBoxPreset,
+        onNudgeBox = onNudgeBox,
+        onResizeBox = onResizeBox,
         onAddBox = onAddBox,
         onRemoveSelectedBox = onRemoveSelectedBox,
         onResetToOriginal = onResetToOriginal,
@@ -763,7 +778,8 @@ private fun WorkspaceControlsPanel(
 @Composable
 private fun WorkspaceSecondaryControls(
     state: StudioUiState,
-    onApplyBoxPreset: (BoxCornerPreset) -> Unit,
+    onNudgeBox: (Float, Float) -> Unit,
+    onResizeBox: (Float, Float) -> Unit,
     onAddBox: () -> Unit,
     onRemoveSelectedBox: () -> Unit,
     onResetToOriginal: () -> Unit,
@@ -775,6 +791,7 @@ private fun WorkspaceSecondaryControls(
     onToggleBeforeAfter: (Boolean) -> Unit
 ) {
     val isVideo = state.mediaInfo.kind == LoadedMediaKind.VIDEO
+    var showFineTune by remember { mutableStateOf(false) }
 
     // Box management toolbar (concise labels + end breathing room so nothing clips)
     Row(
@@ -810,6 +827,18 @@ private fun WorkspaceSecondaryControls(
             }
         }
 
+        FilterChip(
+            selected = showFineTune,
+            onClick = { showFineTune = !showFineTune },
+            label = { Text("Adjust", maxLines = 1) },
+            leadingIcon = {
+                Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+            },
+            modifier = Modifier
+                .height(36.dp)
+                .testTag("fine_tune_toggle_chip")
+        )
+
         if (state.processedBitmap != null) {
             FilterChip(
                 selected = state.showBeforeAfterSlider,
@@ -838,28 +867,55 @@ private fun WorkspaceSecondaryControls(
         Spacer(Modifier.width(8.dp))
     }
 
-    // Quick snap presets
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = "Snap:",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        BoxCornerPreset.entries.forEach { preset ->
-            FilterChip(
-                selected = false,
-                onClick = { onApplyBoxPreset(preset) },
-                label = { Text(preset.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                modifier = Modifier.height(32.dp)
-            )
+    AnimatedVisibility(visible = showFineTune) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    1.dp,
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                    MaterialTheme.shapes.small
+                )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val moveStep = 0.008f
+                val sizeStep = 0.015f
+                FineTuneIconButton(
+                    icon = Icons.Rounded.KeyboardArrowLeft,
+                    desc = "Move left",
+                    onClick = { onNudgeBox(-moveStep, 0f) }
+                )
+                FineTuneIconButton(
+                    icon = Icons.Rounded.KeyboardArrowUp,
+                    desc = "Move up",
+                    onClick = { onNudgeBox(0f, -moveStep) }
+                )
+                FineTuneIconButton(
+                    icon = Icons.Rounded.KeyboardArrowDown,
+                    desc = "Move down",
+                    onClick = { onNudgeBox(0f, moveStep) }
+                )
+                FineTuneIconButton(
+                    icon = Icons.Rounded.KeyboardArrowRight,
+                    desc = "Move right",
+                    onClick = { onNudgeBox(moveStep, 0f) }
+                )
+                Spacer(Modifier.width(4.dp))
+                FineTuneTextChip("W-", onClick = { onResizeBox(-sizeStep, 0f) })
+                FineTuneTextChip("W+", onClick = { onResizeBox(sizeStep, 0f) })
+                FineTuneTextChip("H-", onClick = { onResizeBox(0f, -sizeStep) })
+                FineTuneTextChip("H+", onClick = { onResizeBox(0f, sizeStep) })
+            }
         }
-        Spacer(Modifier.width(8.dp))
     }
 
     // Compact AI Engine & Edge Blend Card
@@ -1240,4 +1296,52 @@ private fun formatDurationMs(ms: Long): String {
     val mins = totalSec / 60L
     val secs = totalSec % 60L
     return "%02d:%02d".format(mins, secs)
+}
+
+@Composable
+private fun FineTuneIconButton(
+    icon: ImageVector,
+    desc: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.size(36.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = desc,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FineTuneTextChip(
+    label: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.height(36.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 10.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.secondary
+            )
+        }
+    }
 }
