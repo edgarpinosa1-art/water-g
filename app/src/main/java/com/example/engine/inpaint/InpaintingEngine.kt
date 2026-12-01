@@ -146,11 +146,13 @@ object InpaintingEngine {
     /**
      * S-Tier Offline Inpainting:
      * 1. Smart Text/Logo Segmentation (when WatermarkMaskMode.SMART_TEXT_LOGO is active):
-     *    Isolates ONLY watermark strokes, glyphs & logo overlays inside the box so 100% of
-     *    real underlying skin/fabric/texture pixels between letters remain untouched.
-     * 2. Multi-Scale Telea FMM + Over-Relaxed Harmonic Diffusion for seamless lighting/color continuity.
-     * 3. Structure-Guided Exemplar Patch Texture Synthesis so large areas replicate real textures,
-     *    folds, and edges rather than flat solid fills.
+     *    Isolates watermark strokes, semi-transparent text & soft shadows inside the box while
+     *    preserving clean underlying skin/fabric textures between glyphs.
+     * 2. Recursive Multi-Grid Harmonic Pyramid: solves true Laplace color & lighting continuity
+     *    across multi-color boundaries without muddy centers or dark artifacts.
+     * 3. Illumination-Normalized Barnes PatchMatch Texture Transfer: synthesizes real grain,
+     *    fabric weave, and edges grounded to the multi-grid illumination field so no boxy seams appear.
+     * 4. True Mask-Contour Cosine Feathering: smoothly blends around both stroke contours and box edges.
      */
     suspend fun inpaintBitmap(
         source: Bitmap,
@@ -176,7 +178,7 @@ object InpaintingEngine {
             val boxH = by1 - by0
             if (boxW < 2 || boxH < 2) continue
 
-            val pad = max(24, min(64, max(boxW, boxH) / 2))
+            val pad = max(32, min(88, max(boxW, boxH)))
             val rx0 = (bx0 - pad).coerceAtLeast(0)
             val ry0 = (by0 - pad).coerceAtLeast(0)
             val rx1 = (bx1 + pad).coerceAtMost(imgW)
@@ -228,7 +230,7 @@ object InpaintingEngine {
                 width = roiW,
                 height = roiH,
                 mode = config.mode,
-                patchRadius = config.patchRadius.coerceIn(1, 2)
+                patchRadius = config.patchRadius.coerceIn(1, 3)
             )
 
             val feather = config.featherPx.coerceIn(0, 14)
@@ -253,9 +255,9 @@ object InpaintingEngine {
     }
 
     /**
-     * Automatically segments watermark strokes, text, drop shadows, and logos inside the user's box
-     * using collar-interpolated background subtraction + local morphological contrast, then dilates
-     * by 2-3px so anti-aliased edges disappear without touching real background textures between letters.
+     * Sensitive watermark stroke, drop-shadow, and semi-transparent logo segmentation inside the user box.
+     * Uses multi-grid collar interpolation + multi-radius local contrast, then dilates generously
+     * so faint halos and anti-aliased fringes vanish completely.
      */
     internal fun detectWatermarkStrokesMask(
         pixels: IntArray,
@@ -272,24 +274,23 @@ object InpaintingEngine {
         val totalBoxPixels = boxW * boxH
         if (totalBoxPixels <= 16) return boxMask
 
-        // 1. Estimate what clean background looks like across the box from its surrounding collar
-        val bgEstimate = buildMultiScaleBase(pixels, boxMask, width, height, smoothIterations = 24)
-        // 2. Fast O(1)-per-pixel 9x9 local average to spot sharp glyphs & logos on textured backgrounds
-        val localMean = computeBoxBlurSat(pixels, width, height, radius = 4)
+        // 1. Multi-grid smooth background estimate interpolated from clean surrounding collar
+        val bgEstimate = buildMultiScaleBase(pixels, boxMask, width, height, smoothIterations = 32)
+        // 2. Local neighborhood average to detect high-frequency glyphs on textured surfaces
+        val localMeanSmall = computeBoxBlurSat(pixels, width, height, radius = 4)
+        val localMeanWide = computeBoxBlurSat(pixels, width, height, radius = 9)
 
         val rawDetected = BooleanArray(width * height)
         var rawCount = 0
-        val axisSpan = 6
 
         for (y in by0 until by1) {
             val rowOff = y * width
-            val yUp = max(0, y - axisSpan)
-            val yDn = min(height - 1, y + axisSpan)
             for (x in bx0 until bx1) {
                 val idx = rowOff + x
                 val c = pixels[idx]
                 val bg = bgEstimate[idx]
-                val lm = localMean[idx]
+                val lmS = localMeanSmall[idx]
+                val lmW = localMeanWide[idx]
 
                 val r = (c ushr 16) and 0xFF
                 val g = (c ushr 8) and 0xFF
@@ -299,26 +300,26 @@ object InpaintingEngine {
                 val bgG = (bg ushr 8) and 0xFF
                 val bgB = bg and 0xFF
 
-                val lmR = (lm ushr 16) and 0xFF
-                val lmG = (lm ushr 8) and 0xFF
-                val lmB = lm and 0xFF
+                val lmSR = (lmS ushr 16) and 0xFF
+                val lmSG = (lmS ushr 8) and 0xFF
+                val lmSB = lmS and 0xFF
+
+                val lmWR = (lmW ushr 16) and 0xFF
+                val lmWG = (lmW ushr 8) and 0xFF
+                val lmWB = lmW and 0xFF
 
                 val bgDist = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
-                val localDist = abs(r - lmR) + abs(g - lmG) + abs(b - lmB)
+                val localDist = max(
+                    abs(r - lmSR) + abs(g - lmSG) + abs(b - lmSB),
+                    abs(r - lmWR) + abs(g - lmWG) + abs(b - lmWB)
+                )
                 val luma = (r * 3 + g * 6 + b) / 10
-                val lmLuma = (lmR * 3 + lmG * 6 + lmB) / 10
-                val lumaSpike = abs(luma - lmLuma)
+                val lmSLuma = (lmSR * 3 + lmSG * 6 + lmSB) / 10
+                val lmWLuma = (lmWR * 3 + lmWG * 6 + lmWB) / 10
+                val lumaSpike = max(abs(luma - lmSLuma), abs(luma - lmWLuma))
 
-                // Cross-axis continuity guard: continuous background stripes/straps match +/-6px along one axis
-                val xLt = max(0, x - axisSpan)
-                val xRt = min(width - 1, x + axisSpan)
-                val continuousVert = colorDistL1(c, pixels[yUp * width + x]) < 36 &&
-                    colorDistL1(c, pixels[yDn * width + x]) < 36
-                val continuousHoriz = colorDistL1(c, pixels[rowOff + xLt]) < 36 &&
-                    colorDistL1(c, pixels[rowOff + xRt]) < 36
-                val isContinuousBgFeature = (continuousVert || continuousHoriz) && localDist < 48
-
-                if (!isContinuousBgFeature && (bgDist > 54 || localDist > 40 || lumaSpike > 16)) {
+                // Capture opaque & semi-transparent text/logos + drop shadows without skipping stroke stems
+                if (bgDist > 36 || localDist > 30 || lumaSpike > 12) {
                     rawDetected[idx] = true
                     rawCount++
                 }
@@ -326,12 +327,12 @@ object InpaintingEngine {
         }
 
         val rawRatio = rawCount.toFloat() / totalBoxPixels.toFloat()
-        if (rawRatio < 0.02f || rawRatio > 0.85f) {
+        if (rawRatio < 0.02f || rawRatio > 0.78f) {
             return boxMask
         }
 
-        // Dilate strokes by 2-3px within box bounds to swallow anti-aliased halos & faint shadows
-        val dilateRadius = if (max(boxW, boxH) > 260) 3 else 2
+        // Dilate strokes by 3px within box bounds to swallow anti-aliased fringes & soft glow shadows
+        val dilateRadius = if (max(boxW, boxH) > 220) 4 else 3
         val dilated = BooleanArray(width * height)
         var finalCount = 0
         for (y in by0 until by1) {
@@ -366,7 +367,7 @@ object InpaintingEngine {
         }
 
         val finalRatio = finalCount.toFloat() / totalBoxPixels.toFloat()
-        return if (finalRatio < 0.03f || finalRatio > 0.90f) boxMask else dilated
+        return if (finalRatio < 0.03f || finalRatio > 0.85f) boxMask else dilated
     }
 
     internal fun processRoiInpaint(
@@ -377,33 +378,37 @@ object InpaintingEngine {
         mode: InpaintEngineMode,
         patchRadius: Int
     ): IntArray {
-        val structuralBase = buildMultiScaleBase(pixels, mask, width, height, smoothIterations = 30)
+        val structuralBase = buildMultiScaleBase(pixels, mask, width, height, smoothIterations = 36)
 
         return when (mode) {
             InpaintEngineMode.FAST_TELEA_FMM -> {
-                harmonicDiffusionRefine(structuralBase, mask, width, height, iterations = 12)
+                harmonicDiffusionRefine(structuralBase, mask, width, height, iterations = 20)
             }
             InpaintEngineMode.HARMONIC_DIFFUSION -> {
-                harmonicDiffusionRefine(structuralBase, mask, width, height, iterations = 38)
+                harmonicDiffusionRefine(structuralBase, mask, width, height, iterations = 48)
             }
             InpaintEngineMode.HYBRID_PATCH_AI,
             InpaintEngineMode.OFFLINE_NEURAL_AI,
             InpaintEngineMode.CLOUD_GEMINI_AI -> {
-                // Step 1: Smooth global illumination & color transition field
-                val smoothField = harmonicDiffusionRefine(structuralBase, mask, width, height, iterations = 28)
-                // Step 2: Barnes PatchMatch (Propagation + Random Search + Overlapping Patch Voting)
+                val smoothField = harmonicDiffusionRefine(structuralBase, mask, width, height, iterations = 32)
+                val effectivePatchR = if (min(width, height) > 72) max(2, patchRadius) else 2
                 patchMatchInpaint(
                     smoothBase = smoothField,
                     original = pixels,
                     mask = mask,
                     width = width,
                     height = height,
-                    patchRadius = patchRadius
+                    patchRadius = effectivePatchR
                 )
             }
         }
     }
 
+    /**
+     * Full recursive multi-grid pyramid:
+     * Downsamples down to <= 28px so global gradients across large boxes converge completely,
+     * then refines harmonically at every level on the way back up.
+     */
     private fun buildMultiScaleBase(
         pixels: IntArray,
         mask: BooleanArray,
@@ -412,22 +417,28 @@ object InpaintingEngine {
         smoothIterations: Int
     ): IntArray {
         val maxSide = max(width, height)
-        return if (maxSide > 140) {
-            val downW = (width + 1) / 2
-            val downH = (height + 1) / 2
-            val downPixels = IntArray(downW * downH)
-            val downMask = BooleanArray(downW * downH)
-            downsampleRoi(pixels, mask, width, height, downPixels, downMask, downW, downH)
-
-            val coarseFmm = teleaFastMarchingInpaint(downPixels, downMask, downW, downH)
-            val coarseSmooth = harmonicDiffusionRefine(coarseFmm, downMask, downW, downH, iterations = smoothIterations)
-
-            val upsampled = pixels.copyOf()
-            upsampleMasked(coarseSmooth, downW, downH, upsampled, mask, width, height)
-            upsampled
-        } else {
-            teleaFastMarchingInpaint(pixels, mask, width, height)
+        if (maxSide <= 28 || width <= 8 || height <= 8) {
+            val fmm = teleaFastMarchingInpaint(pixels, mask, width, height)
+            return harmonicDiffusionRefine(fmm, mask, width, height, iterations = max(48, smoothIterations))
         }
+
+        val downW = (width + 1) / 2
+        val downH = (height + 1) / 2
+        val downPixels = IntArray(downW * downH)
+        val downMask = BooleanArray(downW * downH)
+        downsampleRoi(pixels, mask, width, height, downPixels, downMask, downW, downH)
+
+        val coarseResult = buildMultiScaleBase(
+            pixels = downPixels,
+            mask = downMask,
+            width = downW,
+            height = downH,
+            smoothIterations = smoothIterations
+        )
+
+        val upsampled = pixels.copyOf()
+        upsampleMasked(coarseResult, downW, downH, upsampled, mask, width, height)
+        return harmonicDiffusionRefine(upsampled, mask, width, height, iterations = 18)
     }
 
     /**
@@ -596,7 +607,7 @@ object InpaintingEngine {
             }
         }
 
-        val omega = 1.38f
+        val omega = 1.42f
         repeat(iterations) {
             for (idx in maskedIndices) {
                 val l = idx - 1
@@ -624,17 +635,12 @@ object InpaintingEngine {
         return out
     }
 
-    private fun colorDistL1(a: Int, b: Int): Int {
-        return abs(((a ushr 16) and 0xFF) - ((b ushr 16) and 0xFF)) +
-            abs(((a ushr 8) and 0xFF) - ((b ushr 8) and 0xFF)) +
-            abs((a and 0xFF) - (b and 0xFF))
-    }
-
     /**
-     * S-Tier Content-Aware Fill using Barnes et al. (2009) Randomized PatchMatch:
-     * - Builds a clean Nearest-Neighbor Field (NNF) with coherent propagation + exponential random search.
-     * - Reconstructs masked regions via overlapping patch voting + local illumination matching so
-     *   real textures, folds, fabric weave, and edges continue seamlessly without flat solid fills.
+     * S-Tier Content-Aware Texture Transfer using Illumination-Normalized Barnes PatchMatch:
+     * - Initializes NNF from clean collar candidates matching the multi-grid illumination field.
+     * - Runs coherent PatchMatch propagation + exponential random search + patch voting.
+     * - Transfers real photographic texture/grain `(patch - localPatchMean)` onto `smoothBase`
+     *   and blends coherent color so there are zero blotchy square seams or lighting mismatches!
      */
     private fun patchMatchInpaint(
         smoothBase: IntArray,
@@ -645,10 +651,12 @@ object InpaintingEngine {
         patchRadius: Int
     ): IntArray {
         val n = width * height
-        val rPatch = patchRadius.coerceIn(1, 2)
+        val rPatch = patchRadius.coerceIn(1, 3)
         if (width <= rPatch * 2 + 2 || height <= rPatch * 2 + 2) return smoothBase
 
-        // Mark all clean source centers whose entire (2*rPatch+1)^2 window is unmasked
+        // Precompute local low-pass luminance/color field of source for illumination-neutral detail transfer
+        val origLowPass = computeBoxBlurSat(original, width, height, radius = rPatch + 2)
+
         val validSource = BooleanArray(n)
         val validList = ArrayList<Int>(n / 2)
         for (y in rPatch until height - rPatch) {
@@ -686,7 +694,7 @@ object InpaintingEngine {
             return rng and 0x7FFFFFFF
         }
 
-        // Collect masked target pixels inside valid patch margin
+        // Initialize each target pixel from best of 6 random collar-biased candidates so NNF starts color-consistent
         val maskedTargets = ArrayList<Int>(n / 3)
         for (y in rPatch until height - rPatch) {
             val rowOff = y * width
@@ -694,12 +702,24 @@ object InpaintingEngine {
                 val idx = rowOff + x
                 if (mask[idx]) {
                     maskedTargets.add(idx)
-                    val pick = validList[nextRand() % validList.size]
-                    val sx = pick % width
-                    val sy = pick / width
-                    nnfX[idx] = sx
-                    nnfY[idx] = sy
-                    nnfCost[idx] = evaluatePatchCost(out, original, x, y, sx, sy, width, rPatch)
+                    var bestPick = validList[nextRand() % validList.size]
+                    var bestSx = bestPick % width
+                    var bestSy = bestPick / width
+                    var bestCost = evaluatePatchCost(out, original, x, y, bestSx, bestSy, width, rPatch)
+                    repeat(5) {
+                        val cand = validList[nextRand() % validList.size]
+                        val sx = cand % width
+                        val sy = cand / width
+                        val c = evaluatePatchCost(out, original, x, y, sx, sy, width, rPatch)
+                        if (c < bestCost) {
+                            bestCost = c
+                            bestSx = sx
+                            bestSy = sy
+                        }
+                    }
+                    nnfX[idx] = bestSx
+                    nnfY[idx] = bestSy
+                    nnfCost[idx] = bestCost
                 }
             }
         }
@@ -707,7 +727,6 @@ object InpaintingEngine {
 
         val maxDim = max(width, height)
 
-        // 3 EM-style PatchMatch passes: NNF search -> overlapping patch voting
         repeat(3) { pass ->
             val forward = (pass % 2 == 0)
             val yRange = if (forward) (rPatch until height - rPatch) else (height - rPatch - 1 downTo rPatch)
@@ -724,7 +743,6 @@ object InpaintingEngine {
                     var bestY = nnfY[idx]
                     var bestCost = evaluatePatchCost(out, original, x, y, bestX, bestY, width, rPatch)
 
-                    // 1. Spatial Propagation from horizontal neighbor
                     val nx = x + stepDir
                     if (nx in rPatch until width - rPatch) {
                         val nIdx = rowOff + nx
@@ -745,7 +763,6 @@ object InpaintingEngine {
                         }
                     }
 
-                    // 2. Spatial Propagation from vertical neighbor
                     val ny = y + stepDir
                     if (ny in rPatch until height - rPatch) {
                         val nIdx = ny * width + x
@@ -766,7 +783,6 @@ object InpaintingEngine {
                         }
                     }
 
-                    // 3. Exponential Random Search around current best match
                     var radius = max(4, maxDim / 2)
                     while (radius >= 2) {
                         val rx = (bestX + (nextRand() % (2 * radius + 1)) - radius)
@@ -790,10 +806,13 @@ object InpaintingEngine {
                 }
             }
 
-            // Patch Voting Reconstruction: blend overlapping coherent source patches
+            // Overlapping Patch Voting with Poisson-Style Illumination Matching
             val accR = FloatArray(n)
             val accG = FloatArray(n)
             val accB = FloatArray(n)
+            val accDetR = FloatArray(n)
+            val accDetG = FloatArray(n)
+            val accDetB = FloatArray(n)
             val accW = FloatArray(n)
 
             for (idx in maskedTargets) {
@@ -801,7 +820,7 @@ object InpaintingEngine {
                 val ty = idx / width
                 val sx = nnfX[idx]
                 val sy = nnfY[idx]
-                val wPatch = 1f / (1f + nnfCost[idx].toFloat() * 0.00025f)
+                val wPatch = 1f / (1f + nnfCost[idx].toFloat() * 0.0003f)
 
                 for (py in -rPatch..rPatch) {
                     val tRow = (ty + py) * width
@@ -809,10 +828,24 @@ object InpaintingEngine {
                     for (px in -rPatch..rPatch) {
                         val tIdx = tRow + tx + px
                         if (!mask[tIdx]) continue
-                        val c = original[sRow + sx + px]
-                        accR[tIdx] += ((c ushr 16) and 0xFF) * wPatch
-                        accG[tIdx] += ((c ushr 8) and 0xFF) * wPatch
-                        accB[tIdx] += (c and 0xFF) * wPatch
+                        val sIdx = sRow + sx + px
+                        val c = original[sIdx]
+                        val lp = origLowPass[sIdx]
+
+                        val cr = ((c ushr 16) and 0xFF).toFloat()
+                        val cg = ((c ushr 8) and 0xFF).toFloat()
+                        val cb = (c and 0xFF).toFloat()
+
+                        val lpr = ((lp ushr 16) and 0xFF).toFloat()
+                        val lpg = ((lp ushr 8) and 0xFF).toFloat()
+                        val lpb = (lp and 0xFF).toFloat()
+
+                        accR[tIdx] += cr * wPatch
+                        accG[tIdx] += cg * wPatch
+                        accB[tIdx] += cb * wPatch
+                        accDetR[tIdx] += (cr - lpr) * wPatch
+                        accDetG[tIdx] += (cg - lpg) * wPatch
+                        accDetB[tIdx] += (cb - lpb) * wPatch
                         accW[tIdx] += wPatch
                     }
                 }
@@ -825,16 +858,27 @@ object InpaintingEngine {
                     val pg = accG[idx] / wSum
                     val pb = accB[idx] / wSum
 
-                    // Keep crisp PatchMatch texture while softly grounding lighting to smoothBase
+                    val dr = accDetR[idx] / wSum
+                    val dg = accDetG[idx] / wSum
+                    val db = accDetB[idx] / wSum
+
                     val baseC = smoothBase[idx]
                     val br = ((baseC ushr 16) and 0xFF).toFloat()
                     val bg = ((baseC ushr 8) and 0xFF).toFloat()
                     val bb = (baseC and 0xFF).toFloat()
 
-                    val blendBase = if (pass < 2) 0.14f else 0.10f
-                    val r = (pr * (1f - blendBase) + br * blendBase).toInt().coerceIn(0, 255)
-                    val g = (pg * (1f - blendBase) + bg * blendBase).toInt().coerceIn(0, 255)
-                    val b = (pb * (1f - blendBase) + bb * blendBase).toInt().coerceIn(0, 255)
+                    // Illumination-matched color = smoothBase + real high-frequency detail
+                    val poissonR = br + dr * 1.1f
+                    val poissonG = bg + dg * 1.1f
+                    val poissonB = bb + db * 1.1f
+
+                    // Blend coherent patch color gently when match cost is very low, otherwise trust harmonic lighting + detail
+                    val colorDiff = abs(pr - br) + abs(pg - bg) + abs(pb - bb)
+                    val directWeight = if (colorDiff < 36f) 0.48f else 0.18f
+
+                    val r = (poissonR * (1f - directWeight) + pr * directWeight).toInt().coerceIn(0, 255)
+                    val g = (poissonG * (1f - directWeight) + pg * directWeight).toInt().coerceIn(0, 255)
+                    val b = (poissonB * (1f - directWeight) + pb * directWeight).toInt().coerceIn(0, 255)
                     out[idx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
                 }
             }
@@ -853,7 +897,7 @@ object InpaintingEngine {
         rPatch: Int
     ): Long {
         val dist2 = ((tx - sx) * (tx - sx) + (ty - sy) * (ty - sy)).toLong()
-        var score = dist2 / 6L
+        var score = dist2 / 3L
         for (py in -rPatch..rPatch) {
             val tRow = (ty + py) * width
             val sRow = (sy + py) * width
@@ -869,9 +913,6 @@ object InpaintingEngine {
         return score
     }
 
-    /**
-     * Exact O(width * height) box blur via Summed-Area Table (Integral Image) for any radius.
-     */
     private fun computeBoxBlurSat(pixels: IntArray, width: Int, height: Int, radius: Int): IntArray {
         val satW = width + 1
         val satH = height + 1
@@ -949,16 +990,38 @@ object InpaintingEngine {
                 val m = srcMask[i00] || srcMask[i10] || srcMask[i01] || srcMask[i11]
                 dstMask[dy * dstW + dx] = m
 
-                val c0 = src[i00]
-                val c1 = src[i10]
-                val c2 = src[i01]
-                val c3 = src[i11]
-                val r = (((c0 ushr 16) and 0xFF) + ((c1 ushr 16) and 0xFF) +
-                    ((c2 ushr 16) and 0xFF) + ((c3 ushr 16) and 0xFF)) ushr 2
-                val g = (((c0 ushr 8) and 0xFF) + ((c1 ushr 8) and 0xFF) +
-                    ((c2 ushr 8) and 0xFF) + ((c3 ushr 8) and 0xFF)) ushr 2
-                val b = ((c0 and 0xFF) + (c1 and 0xFF) + (c2 and 0xFF) + (c3 and 0xFF)) ushr 2
-                dst[dy * dstW + dx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                // Prefer unmasked pixels when computing coarse colors at boundaries so masked strokes don't bleed!
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                var knownCount = 0
+                val indices = intArrayOf(i00, i10, i01, i11)
+                for (idx in indices) {
+                    if (!srcMask[idx]) {
+                        val c = src[idx]
+                        sumR += (c ushr 16) and 0xFF
+                        sumG += (c ushr 8) and 0xFF
+                        sumB += c and 0xFF
+                        knownCount++
+                    }
+                }
+                if (knownCount > 0) {
+                    dst[dy * dstW + dx] = (0xFF shl 24) or
+                        ((sumR / knownCount) shl 16) or
+                        ((sumG / knownCount) shl 8) or
+                        (sumB / knownCount)
+                } else {
+                    val c0 = src[i00]
+                    val c1 = src[i10]
+                    val c2 = src[i01]
+                    val c3 = src[i11]
+                    val r = (((c0 ushr 16) and 0xFF) + ((c1 ushr 16) and 0xFF) +
+                        ((c2 ushr 16) and 0xFF) + ((c3 ushr 16) and 0xFF)) ushr 2
+                    val g = (((c0 ushr 8) and 0xFF) + ((c1 ushr 8) and 0xFF) +
+                        ((c2 ushr 8) and 0xFF) + ((c3 ushr 8) and 0xFF)) ushr 2
+                    val b = ((c0 and 0xFF) + (c1 and 0xFF) + (c2 and 0xFF) + (c3 and 0xFF)) ushr 2
+                    dst[dy * dstW + dx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
             }
         }
     }
@@ -1007,6 +1070,12 @@ object InpaintingEngine {
         }
     }
 
+    /**
+     * Contour-aware cosine feathering:
+     * Computes true shortest distance from each masked pixel to the nearest unmasked pixel
+     * (handling BOTH Smart Text/Logo strokes and full rectangular box borders) so there are
+     * zero hard edges anywhere around removed glyphs or boxes!
+     */
     internal fun blendRoiBack(
         fullPixels: IntArray,
         imgW: Int,
@@ -1021,32 +1090,70 @@ object InpaintingEngine {
         localBy1: Int,
         featherPx: Int
     ) {
-        val f = featherPx.coerceAtLeast(0)
-        for (y in localBy0 until localBy1) {
-            val dyEdge = min(y - localBy0, localBy1 - 1 - y)
-            val fullRow = (ry0 + y) * imgW + rx0
-            val roiRow = y * roiW
-            for (x in localBx0 until localBx1) {
-                val roiIdx = roiRow + x
+        val f = featherPx.coerceAtLeast(2)
+        val boxW = localBx1 - localBx0
+        val boxH = localBy1 - localBy0
+        val distToClean = IntArray(boxW * boxH) { Int.MAX_VALUE / 4 }
+        var maskedCount = 0
+
+        // Forward chamfer distance pass from unmasked boundaries (inside & around box)
+        for (y in 0 until boxH) {
+            val ry = localBy0 + y
+            val roiRow = ry * roiW
+            val dRow = y * boxW
+            for (x in 0 until boxW) {
+                val rx = localBx0 + x
+                if (!mask[roiRow + rx]) {
+                    distToClean[dRow + x] = 0
+                } else {
+                    maskedCount++
+                    var d = if (rx == localBx0 || ry == localBy0 || rx == localBx1 - 1 || ry == localBy1 - 1) 1 else Int.MAX_VALUE / 4
+                    if (x > 0) d = min(d, distToClean[dRow + x - 1] + 1)
+                    if (y > 0) d = min(d, distToClean[(y - 1) * boxW + x] + 1)
+                    distToClean[dRow + x] = d
+                }
+            }
+        }
+        // Backward chamfer distance pass
+        for (y in boxH - 1 downTo 0) {
+            val dRow = y * boxW
+            for (x in boxW - 1 downTo 0) {
+                var d = distToClean[dRow + x]
+                if (d == 0) continue
+                if (x + 1 < boxW) d = min(d, distToClean[dRow + x + 1] + 1)
+                if (y + 1 < boxH) d = min(d, distToClean[(y + 1) * boxW + x] + 1)
+                distToClean[dRow + x] = d
+            }
+        }
+
+        val isSubMask = maskedCount < ((boxW * boxH) * 92) / 100
+        val effFeather = if (isSubMask) min(f, 3) else f
+
+        for (y in 0 until boxH) {
+            val ry = localBy0 + y
+            val fullRow = (ry0 + ry) * imgW + rx0
+            val roiRow = ry * roiW
+            val dRow = y * boxW
+            for (x in 0 until boxW) {
+                val rx = localBx0 + x
+                val roiIdx = roiRow + rx
                 if (!mask[roiIdx]) continue
 
-                val dxEdge = min(x - localBx0, localBx1 - 1 - x)
-                val edgeDist = min(dxEdge, dyEdge)
+                val edgeDist = distToClean[dRow + x]
                 val newC = roiPixels[roiIdx]
-
-                if (f <= 0 || edgeDist >= f) {
-                    fullPixels[fullRow + x] = newC
+                if (edgeDist >= effFeather) {
+                    fullPixels[fullRow + rx] = newC
                 } else {
-                    val t = (edgeDist + 1f) / (f + 1f)
+                    val t = (edgeDist.toFloat() / effFeather.toFloat()).coerceIn(0f, 1f)
                     val alpha = 0.5f * (1f - cos(Math.PI * t).toFloat())
-                    val oldC = fullPixels[fullRow + x]
+                    val oldC = fullPixels[fullRow + rx]
                     val r = (((newC ushr 16) and 0xFF) * alpha +
                         ((oldC ushr 16) and 0xFF) * (1f - alpha)).toInt()
                     val g = (((newC ushr 8) and 0xFF) * alpha +
                         ((oldC ushr 8) and 0xFF) * (1f - alpha)).toInt()
                     val b = ((newC and 0xFF) * alpha +
                         (oldC and 0xFF) * (1f - alpha)).toInt()
-                    fullPixels[fullRow + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    fullPixels[fullRow + rx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
                 }
             }
         }

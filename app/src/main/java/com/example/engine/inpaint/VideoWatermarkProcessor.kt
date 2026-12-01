@@ -164,7 +164,7 @@ object VideoWatermarkProcessor {
                 width = finalW,
                 height = finalH,
                 glBoxes = glBoxes,
-                featherNormalized = (featherPx.coerceIn(1, 14) / max(finalW, finalH).toFloat()) * 2.0f,
+                featherNormalized = (featherPx.coerceIn(4, 16) / max(finalW, finalH).toFloat()) * 2.2f,
                 smartMask = smartMask
             )
 
@@ -562,7 +562,21 @@ object VideoWatermarkProcessor {
                     return texture2D(sTexture, transformed.xy);
                 }
 
-                vec3 clonePatchDetail(vec2 patchUv, float stepPx) {
+                vec3 sampleCollar(vec2 uv, vec2 dir, float px) {
+                    vec2 p1 = uv + dir * (3.0 * px);
+                    vec2 p2 = uv + dir * (9.0 * px);
+                    vec2 p3 = uv + dir * (18.0 * px);
+                    vec2 perp = vec2(-dir.y, dir.x) * (6.0 * px);
+                    return (
+                        sampleRaw(p1).rgb * 3.0 +
+                        sampleRaw(p2).rgb * 2.0 +
+                        sampleRaw(p3).rgb +
+                        sampleRaw(p2 + perp).rgb +
+                        sampleRaw(p2 - perp).rgb
+                    ) / 8.0;
+                }
+
+                vec3 highPassDetail(vec2 patchUv, float stepPx) {
                     vec3 center = sampleRaw(patchUv).rgb;
                     vec3 avg = (
                         sampleRaw(patchUv + vec2(stepPx, 0.0)).rgb +
@@ -575,74 +589,81 @@ object VideoWatermarkProcessor {
 
                 vec4 inpaintFromBox(vec2 uv, vec4 box) {
                     float px = max(uTexelSize.x, uTexelSize.y);
-                    float pad1 = 3.0 * px;
-                    float pad2 = 8.0 * px;
-                    float pad3 = 16.0 * px;
-                    float tang = 5.0 * px;
+                    float pad = 3.0 * px;
 
-                    float leftX = clamp(box.x - pad1, 0.002, 0.998);
-                    float rightX = clamp(box.z + pad1, 0.002, 0.998);
-                    float botY = clamp(box.y - pad1, 0.002, 0.998);
-                    float topY = clamp(box.w + pad1, 0.002, 0.998);
+                    float leftX = clamp(box.x - pad, 0.002, 0.998);
+                    float rightX = clamp(box.z + pad, 0.002, 0.998);
+                    float botY = clamp(box.y - pad, 0.002, 0.998);
+                    float topY = clamp(box.w + pad, 0.002, 0.998);
 
-                    float dL = max(0.0005, uv.x - leftX);
-                    float dR = max(0.0005, rightX - uv.x);
-                    float dB = max(0.0005, uv.y - botY);
-                    float dT = max(0.0005, topY - uv.y);
+                    float bw = max(0.004, rightX - leftX);
+                    float bh = max(0.004, topY - botY);
 
-                    float confL = smoothstep(0.0, 0.012, box.x);
-                    float confR = smoothstep(0.0, 0.012, 1.0 - box.z);
-                    float confB = smoothstep(0.0, 0.012, box.y);
-                    float confT = smoothstep(0.0, 0.012, 1.0 - box.w);
+                    float dL = max(0.0015, uv.x - leftX);
+                    float dR = max(0.0015, rightX - uv.x);
+                    float dB = max(0.0015, uv.y - botY);
+                    float dT = max(0.0015, topY - uv.y);
 
-                    float wL = max(0.05, confL) / (dL * dL * sqrt(dL));
-                    float wR = max(0.05, confR) / (dR * dR * sqrt(dR));
-                    float wB = max(0.05, confB) / (dB * dB * sqrt(dB));
-                    float wT = max(0.05, confT) / (dT * dT * sqrt(dT));
+                    float confL = smoothstep(0.0, 0.015, box.x);
+                    float confR = smoothstep(0.0, 0.015, 1.0 - box.z);
+                    float confB = smoothstep(0.0, 0.015, box.y);
+                    float confT = smoothstep(0.0, 0.015, 1.0 - box.w);
 
-                    vec3 cL = (sampleRaw(vec2(leftX, uv.y)) * 3.0 +
-                               sampleRaw(vec2(leftX - pad2, uv.y)) * 2.0 +
-                               sampleRaw(vec2(leftX - pad3, uv.y)) +
-                               sampleRaw(vec2(leftX - pad2, uv.y + tang)) +
-                               sampleRaw(vec2(leftX - pad2, uv.y - tang))).rgb / 8.0;
-                    vec3 cR = (sampleRaw(vec2(rightX, uv.y)) * 3.0 +
-                               sampleRaw(vec2(rightX + pad2, uv.y)) * 2.0 +
-                               sampleRaw(vec2(rightX + pad3, uv.y)) +
-                               sampleRaw(vec2(rightX + pad2, uv.y + tang)) +
-                               sampleRaw(vec2(rightX + pad2, uv.y - tang))).rgb / 8.0;
-                    vec3 cB = (sampleRaw(vec2(uv.x, botY)) * 3.0 +
-                               sampleRaw(vec2(uv.x, botY - pad2)) * 2.0 +
-                               sampleRaw(vec2(uv.x, botY - pad3)) +
-                               sampleRaw(vec2(uv.x + tang, botY - pad2)) +
-                               sampleRaw(vec2(uv.x - tang, botY - pad2))).rgb / 8.0;
-                    vec3 cT = (sampleRaw(vec2(uv.x, topY)) * 3.0 +
-                               sampleRaw(vec2(uv.x, topY + pad2)) * 2.0 +
-                               sampleRaw(vec2(uv.x, topY + pad3)) +
-                               sampleRaw(vec2(uv.x + tang, topY + pad2)) +
-                               sampleRaw(vec2(uv.x - tang, topY + pad2))).rgb / 8.0;
+                    float wL = max(0.04, confL) / (dL * dL + 0.00002);
+                    float wR = max(0.04, confR) / (dR * dR + 0.00002);
+                    float wB = max(0.04, confB) / (dB * dB + 0.00002);
+                    float wT = max(0.04, confT) / (dT * dT + 0.00002);
 
-                    float totalW = wL + wR + wB + wT;
-                    vec3 smoothRgb = (cL * wL + cR * wR + cB * wB + cT * wT) / totalW;
+                    vec3 cL = sampleCollar(vec2(leftX, uv.y), vec2(-1.0, 0.0), px);
+                    vec3 cR = sampleCollar(vec2(rightX, uv.y), vec2(1.0, 0.0), px);
+                    vec3 cB = sampleCollar(vec2(uv.x, botY), vec2(0.0, -1.0), px);
+                    vec3 cT = sampleCollar(vec2(uv.x, topY), vec2(0.0, 1.0), px);
 
-                    // Reflected real texture cloning from strongest clean collar region (no flat paint!)
-                    float band = max(px * 18.0, min(box.z - box.x, box.w - box.y) * 0.45);
-                    vec2 patchUv = uv;
-                    if (wT >= wB && wT >= wL && wT >= wR) {
-                        patchUv = vec2(uv.x, clamp(topY + mod(dT, band), 0.004, 0.996));
-                    } else if (wB >= wL && wB >= wR) {
-                        patchUv = vec2(uv.x, clamp(botY - mod(dB, band), 0.004, 0.996));
-                    } else if (wL >= wR) {
-                        patchUv = vec2(clamp(leftX - mod(dL, band), 0.004, 0.996), uv.y);
-                    } else {
-                        patchUv = vec2(clamp(rightX + mod(dR, band), 0.004, 0.996), uv.y);
-                    }
-                    vec3 realDetail = clonePatchDetail(patchUv, 3.0 * px);
+                    // 4 diagonal corner-ring anchors eliminate horizontal/vertical streaking
+                    vec2 ptTL = vec2(leftX, topY);
+                    vec2 ptTR = vec2(rightX, topY);
+                    vec2 ptBL = vec2(leftX, botY);
+                    vec2 ptBR = vec2(rightX, botY);
+                    float wTL = max(0.04, min(confL, confT)) / (dot(uv - ptTL, uv - ptTL) + 0.00005);
+                    float wTR = max(0.04, min(confR, confT)) / (dot(uv - ptTR, uv - ptTR) + 0.00005);
+                    float wBL = max(0.04, min(confL, confB)) / (dot(uv - ptBL, uv - ptBL) + 0.00005);
+                    float wBR = max(0.04, min(confR, confB)) / (dot(uv - ptBR, uv - ptBR) + 0.00005);
+
+                    vec3 cTL = sampleCollar(ptTL, normalize(vec2(-1.0, 1.0)), px);
+                    vec3 cTR = sampleCollar(ptTR, normalize(vec2(1.0, 1.0)), px);
+                    vec3 cBL = sampleCollar(ptBL, normalize(vec2(-1.0, -1.0)), px);
+                    vec3 cBR = sampleCollar(ptBR, normalize(vec2(1.0, -1.0)), px);
+
+                    float totalW = wL + wR + wB + wT + wTL + wTR + wBL + wBR;
+                    vec3 smoothRgb = (
+                        cL * wL + cR * wR + cB * wB + cT * wT +
+                        cTL * wTL + cTR * wTR + cBL * wBL + cBR * wBR
+                    ) / totalW;
+
+                    // Smoothly weighted mirrored collar detail from all 4 edges (zero X-seam!)
+                    float band = max(px * 16.0, min(bw, bh) * 0.42);
+                    float sideW = wL + wR + wB + wT;
+                    vec3 detL = highPassDetail(vec2(clamp(leftX - mod(dL * 0.85, band), 0.004, 0.996), uv.y), 3.0 * px);
+                    vec3 detR = highPassDetail(vec2(clamp(rightX + mod(dR * 0.85, band), 0.004, 0.996), uv.y), 3.0 * px);
+                    vec3 detB = highPassDetail(vec2(uv.x, clamp(botY - mod(dB * 0.85, band), 0.004, 0.996)), 3.0 * px);
+                    vec3 detT = highPassDetail(vec2(uv.x, clamp(topY + mod(dT * 0.85, band), 0.004, 0.996)), 3.0 * px);
+                    vec3 realDetail = (detL * wL + detR * wR + detB * wB + detT * wT) / sideW;
+
                     float grain = fract(sin(dot(uv, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-                    vec3 texturedRgb = clamp(smoothRgb + realDetail * 1.15 + vec3(grain * 0.01), 0.0, 1.0);
+                    vec3 texturedRgb = clamp(smoothRgb + realDetail * 1.1 + vec3(grain * 0.012), 0.0, 1.0);
+                    return vec4(texturedRgb, 1.0);
+                }
 
-                    // Pack smooth luminance reference into .a for Smart Mask contrast detection
-                    float smoothLuma = dot(smoothRgb, vec3(0.299, 0.587, 0.114));
-                    return vec4(texturedRgb, smoothLuma);
+                float strokeResponse(vec2 uv, vec3 cleanRgb, float px) {
+                    vec3 c = sampleRaw(uv).rgb;
+                    float span = 6.0 * px;
+                    vec3 surround = (
+                        sampleRaw(uv - vec2(span, 0.0)).rgb +
+                        sampleRaw(uv + vec2(span, 0.0)).rgb +
+                        sampleRaw(uv + vec2(0.0, span)).rgb +
+                        sampleRaw(uv - vec2(0.0, span)).rgb
+                    ) * 0.25;
+                    return max(length(c - cleanRgb) * 0.95, length(c - surround));
                 }
 
                 void main() {
@@ -657,42 +678,19 @@ object VideoWatermarkProcessor {
                             float dx = min(vRawUv.x - b.x, b.z - vRawUv.x);
                             float dy = min(vRawUv.y - b.y, b.w - vRawUv.y);
                             float edgeDist = min(dx, dy);
-                            float alpha = smoothstep(0.0, max(0.004, uFeather), edgeDist);
+                            float alpha = smoothstep(0.0, max(0.008, uFeather), edgeDist);
                             vec4 cleanSample = inpaintFromBox(vRawUv, b);
 
                             float maskWeight = 1.0;
                             if (uSmartMask == 1) {
-                                float span = 6.0 * px;
-                                vec3 cL6 = sampleRaw(vRawUv - vec2(span, 0.0)).rgb;
-                                vec3 cR6 = sampleRaw(vRawUv + vec2(span, 0.0)).rgb;
-                                vec3 cU6 = sampleRaw(vRawUv + vec2(0.0, span)).rgb;
-                                vec3 cD6 = sampleRaw(vRawUv - vec2(0.0, span)).rgb;
-
-                                bool contVert = length(baseColor.rgb - cU6) < 0.10 && length(baseColor.rgb - cD6) < 0.10;
-                                bool contHoriz = length(baseColor.rgb - cL6) < 0.10 && length(baseColor.rgb - cR6) < 0.10;
-
-                                float halo = 2.5 * px;
-                                vec3 h1 = sampleRaw(vRawUv + vec2(halo, 0.0)).rgb;
-                                vec3 h2 = sampleRaw(vRawUv - vec2(halo, 0.0)).rgb;
-                                vec3 h3 = sampleRaw(vRawUv + vec2(0.0, halo)).rgb;
-                                vec3 h4 = sampleRaw(vRawUv - vec2(0.0, halo)).rgb;
-
-                                vec3 localAxisBg = (length(cL6 - cR6) < length(cU6 - cD6))
-                                    ? (cL6 + cR6) * 0.5
-                                    : (cU6 + cD6) * 0.5;
-
-                                float localStroke = max(
-                                    length(baseColor.rgb - localAxisBg),
-                                    max(max(length(h1 - localAxisBg), length(h2 - localAxisBg)),
-                                        max(length(h3 - localAxisBg), length(h4 - localAxisBg)))
-                                );
-                                float bgDelta = length(baseColor.rgb - cleanSample.rgb);
-
-                                if (contVert || contHoriz) {
-                                    maskWeight = 0.0;
-                                } else {
-                                    maskWeight = smoothstep(0.08, 0.21, max(localStroke, bgDelta * 0.65));
-                                }
+                                float r = 2.5 * px;
+                                float s0 = strokeResponse(vRawUv, cleanSample.rgb, px);
+                                float s1 = strokeResponse(vRawUv + vec2(r, 0.0), cleanSample.rgb, px);
+                                float s2 = strokeResponse(vRawUv - vec2(r, 0.0), cleanSample.rgb, px);
+                                float s3 = strokeResponse(vRawUv + vec2(0.0, r), cleanSample.rgb, px);
+                                float s4 = strokeResponse(vRawUv - vec2(0.0, r), cleanSample.rgb, px);
+                                float dilated = max(s0, max(max(s1, s2), max(s3, s4)));
+                                maskWeight = smoothstep(0.055, 0.16, dilated);
                             }
 
                             finalRgb = mix(finalRgb, cleanSample.rgb, alpha * maskWeight);

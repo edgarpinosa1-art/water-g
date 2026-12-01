@@ -76,7 +76,7 @@ enum class WatermarkMaskMode(
 data class InpaintConfig(
     val mode: InpaintEngineMode = InpaintEngineMode.HYBRID_PATCH_AI,
     val maskMode: WatermarkMaskMode = WatermarkMaskMode.SMART_TEXT_LOGO,
-    val featherPx: Int = 6,
+    val featherPx: Int = 8,
     val patchRadius: Int = 2,
     val qualityScale: Float = 1.0f
 )
