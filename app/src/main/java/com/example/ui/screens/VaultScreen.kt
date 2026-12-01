@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Card
@@ -112,7 +113,12 @@ fun VaultScreen(
         } else {
             items(items, key = { it.id }) { item ->
                 val isVideo = item.mediaType == VaultMediaType.VIDEO.name
-                val mime = if (isVideo) "video/mp4" else "image/png"
+                val isAudio = item.mediaType == VaultMediaType.AUDIO.name
+                val mime = when {
+                    isVideo -> "video/mp4"
+                    isAudio -> if (item.fileName.endsWith(".wav", ignoreCase = true)) "audio/wav" else "audio/mp4"
+                    else -> "image/png"
+                }
 
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
@@ -137,15 +143,20 @@ fun VaultScreen(
                                 .background(MaterialTheme.colorScheme.surfaceVariant),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (isVideo) {
-                                Icon(
+                            when {
+                                isVideo -> Icon(
                                     imageVector = Icons.Rounded.Movie,
                                     contentDescription = "Cleaned video",
                                     tint = MaterialTheme.colorScheme.secondary,
                                     modifier = Modifier.size(32.dp)
                                 )
-                            } else {
-                                AsyncImage(
+                                isAudio -> Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = "Produced music track",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                                else -> AsyncImage(
                                     model = File(item.localPath),
                                     contentDescription = item.fileName,
                                     contentScale = ContentScale.Crop,
@@ -165,19 +176,25 @@ fun VaultScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${item.width}×${item.height} • ${item.engineMode} • ${item.processingTimeMs}ms",
+                                text = if (isAudio) {
+                                    "44.1kHz Stereo • ${item.engineMode} • ${item.processingTimeMs}ms"
+                                } else {
+                                    "${item.width}×${item.height} • ${item.engineMode} • ${item.processingTimeMs}ms"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.secondary
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilledTonalButton(
-                                    onClick = { onReEditInStudio(item.localPath, mime) },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(34.dp)
-                                ) {
-                                    Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Edit", style = MaterialTheme.typography.labelSmall)
+                                if (!isAudio) {
+                                    FilledTonalButton(
+                                        onClick = { onReEditInStudio(item.localPath, mime) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(34.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Edit", style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                                 IconButton(
                                     onClick = { onOpenItem(item.localPath, mime) },

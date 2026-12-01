@@ -21,9 +21,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Collections
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -55,6 +57,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.engine.ai.configureAppCheck
 import com.example.ui.ClearCutViewModel
 import com.example.ui.screens.MegaDownloaderScreen
+import com.example.ui.screens.MusicStudioScreen
 import com.example.ui.screens.VaultScreen
 import com.example.ui.screens.WatermarkStudioScreen
 import com.example.ui.theme.ClearCutTheme
@@ -71,6 +74,12 @@ enum class AppTab(
         selectedIcon = Icons.Rounded.AutoFixHigh,
         unselectedIcon = Icons.Outlined.AutoFixHigh,
         testTag = "tab_studio"
+    ),
+    MUSIC(
+        labelRes = R.string.nav_music,
+        selectedIcon = Icons.Rounded.GraphicEq,
+        unselectedIcon = Icons.Outlined.GraphicEq,
+        testTag = "tab_music"
     ),
     MEGA(
         labelRes = R.string.nav_mega,
@@ -108,6 +117,7 @@ fun ClearCutRootScreen(
 ) {
     var currentTab by rememberSaveable { mutableStateOf(AppTab.STUDIO) }
     val studioState by viewModel.studioState.collectAsStateWithLifecycle()
+    val musicState by viewModel.musicState.collectAsStateWithLifecycle()
     val downloaderState by viewModel.downloaderState.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val vaultMedia by viewModel.vaultMedia.collectAsStateWithLifecycle()
@@ -239,6 +249,43 @@ fun ClearCutRootScreen(
                             onExportMedia = viewModel::exportCleanedMedia,
                             onCancelVideoExport = viewModel::cancelVideoExport,
                             onClearMedia = viewModel::clearStudioMedia,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    AppTab.MUSIC -> {
+                        MusicStudioScreen(
+                            state = musicState,
+                            onPromptChange = viewModel::updateSongPrompt,
+                            onComposeWithAi = viewModel::composeSongWithAi,
+                            onTogglePlayback = viewModel::toggleMusicPlayback,
+                            onApplyPreset = viewModel::applyMusicPreset,
+                            onUpdateBpm = viewModel::updateMusicBpm,
+                            onUpdateSwing = viewModel::updateMusicSwing,
+                            onUpdateReverb = viewModel::updateMusicReverb,
+                            onUpdateExportBars = viewModel::updateMusicExportBars,
+                            onToggleDrumStep = viewModel::toggleDrumStep,
+                            onCycleBassNote = viewModel::cycleBassNote,
+                            onCycleLeadNote = viewModel::cycleLeadNote,
+                            onCycleChordSlot = viewModel::cycleChordSlot,
+                            onToggleTrackMute = { d, b, c, l ->
+                                viewModel.updateTrackMix(
+                                    drumMuted = d,
+                                    bassMuted = b,
+                                    chordsMuted = c,
+                                    leadMuted = l
+                                )
+                            },
+                            onUpdateTrackVolume = { d, b, c, l ->
+                                viewModel.updateTrackMix(
+                                    drumVolume = d,
+                                    bassVolume = b,
+                                    chordVolume = c,
+                                    leadVolume = l
+                                )
+                            },
+                            onUpdateLyrics = viewModel::updateLyrics,
+                            onToggleSpeakLyrics = viewModel::toggleSpeakLyricsPreview,
+                            onExportTrack = viewModel::exportSongTrack,
                             modifier = Modifier.weight(1f)
                         )
                     }

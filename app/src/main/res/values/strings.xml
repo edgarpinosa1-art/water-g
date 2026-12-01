@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">ClearCut</string>
     <string name="nav_studio">Studio</string>
+    <string name="nav_music">Music</string>
     <string name="nav_mega">Downloader</string>
     <string name="nav_vault">Vault</string>
     <string name="offline_badge">100% OFFLINE AI</string>

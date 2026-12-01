@@ -99,6 +99,35 @@ class ClearCutRepository(
         entity.copy(id = id)
     }
 
+    suspend fun saveExportedAudio(
+        tempAudioFile: File,
+        baseName: String,
+        extension: String,
+        mimeType: String,
+        genreMode: String,
+        processingTimeMs: Long
+    ): VaultMediaEntity = withContext(Dispatchers.IO) {
+        val safeBase = baseName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(36).ifBlank { "track" }
+        val fileName = "${safeBase}_${System.currentTimeMillis()}.$extension"
+        val localFile = File(getVaultDir(), fileName)
+        tempAudioFile.copyTo(localFile, overwrite = true)
+        tempAudioFile.delete()
+
+        val musicUri = exportAudioToMediaStore(localFile, fileName, mimeType)
+        val entity = VaultMediaEntity(
+            fileName = fileName,
+            mediaType = VaultMediaType.AUDIO.name,
+            engineMode = genreMode,
+            processingTimeMs = processingTimeMs,
+            width = 0,
+            height = 0,
+            localPath = localFile.absolutePath,
+            contentUri = musicUri?.toString()
+        )
+        val id = dbHelper.insertVaultItem(entity)
+        entity.copy(id = id)
+    }
+
     suspend fun deleteVaultItem(item: VaultMediaEntity) {
         withContext(Dispatchers.IO) {
             runCatching { File(item.localPath).delete() }
@@ -176,6 +205,32 @@ class ClearCutRepository(
             }
             values.clear()
             values.put(MediaStore.Video.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            uri
+        } catch (_: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            null
+        }
+    }
+
+    private fun exportAudioToMediaStore(sourceFile: File, fileName: String, mimeType: String): Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
+            put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/ClearCut")
+            put(MediaStore.Audio.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+        return try {
+            resolver.openOutputStream(uri)?.use { out ->
+                FileInputStream(sourceFile).use { input ->
+                    input.copyTo(out, bufferSize = 64 * 1024)
+                }
+            }
+            values.clear()
+            values.put(MediaStore.Audio.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
             uri
         } catch (_: Exception) {

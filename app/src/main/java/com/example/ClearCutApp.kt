@@ -67,4 +67,12 @@ class ClearCutApp : Application() {
     val geminiImageInpainter: com.example.engine.ai.GeminiImageInpainter by lazy {
         com.example.engine.ai.GeminiImageInpainter()
     }
+
+    val geminiSongArchitect: com.example.engine.music.GeminiSongArchitect by lazy {
+        com.example.engine.music.GeminiSongArchitect()
+    }
+
+    val audioSynthEngine: com.example.engine.music.AudioSynthEngine by lazy {
+        com.example.engine.music.AudioSynthEngine()
+    }
 }

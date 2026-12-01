@@ -11,7 +11,8 @@ enum class DownloadStatus {
 
 enum class VaultMediaType {
     IMAGE,
-    VIDEO
+    VIDEO,
+    AUDIO
 }
 
 data class DownloadTaskEntity(

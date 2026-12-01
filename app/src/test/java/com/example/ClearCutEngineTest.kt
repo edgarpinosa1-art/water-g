@@ -8,8 +8,14 @@ import com.example.engine.inpaint.mapDisplayBoxToRawTopLeft
 import com.example.engine.mega.MegaCrypto
 import com.example.engine.mega.MegaTurboDownloader
 import com.example.engine.mega.ParsedMegaLink
+import com.example.engine.music.AudioSynthEngine
+import com.example.engine.music.GeminiSongArchitect
+import com.example.engine.music.MusicPresets
+import com.example.engine.music.SynthInstrumentPreset
 import com.example.engine.social.SocialMediaExtractor
 import com.example.engine.social.SocialPlatform
+import kotlinx.coroutines.runBlocking
+import java.io.File
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -271,5 +277,58 @@ class ClearCutEngineTest {
 
         assertTrue(InpaintEngineMode.entries.contains(InpaintEngineMode.OFFLINE_NEURAL_AI))
         assertTrue(InpaintEngineMode.entries.contains(InpaintEngineMode.CLOUD_GEMINI_AI))
+    }
+
+    @Test
+    fun musicEngine_parsesAiJsonAndSynthesizesValidWavMaster() = runBlocking {
+        assertEquals(440.0, AudioSynthEngine.midiToFreq(69), 0.01)
+
+        val aiJson = """
+            {
+              "title": "Manila Neon Rain",
+              "genre": "Pinoy Lo-Fi R&B",
+              "musicalKey": "C Minor",
+              "bpm": 96,
+              "preset": "PINOY_RNB",
+              "kickSteps": [1,0,0,1, 0,0,1,0, 1,0,0,0, 0,0,1,0],
+              "snareSteps": [0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,0],
+              "hihatSteps": [1,1,1,1, 1,1,1,1, 1,1,1,1, 1,1,1,1],
+              "clapSteps": [0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,1],
+              "bassMidi": [36,0,0,36, 44,0,0,44, 41,0,0,41, 43,0,39,0],
+              "leadMidi": [72,0,75,0, 79,0,75,0, 74,0,72,0, 70,0,67,0],
+              "chords": [
+                {"symbol":"Cm9","rootMidi":48,"intervals":[0,3,7,10,14]},
+                {"symbol":"Abmaj7","rootMidi":44,"intervals":[0,4,7,11]},
+                {"symbol":"Fm7","rootMidi":41,"intervals":[0,3,7,10]},
+                {"symbol":"G7","rootMidi":43,"intervals":[0,4,7,10]}
+              ],
+              "lyrics": "[Verse 1]\nUlan sa kalsada\n[Chorus]\nSayaw sa musika"
+            }
+        """.trimIndent()
+
+        val base = MusicPresets.buildPreset(SynthInstrumentPreset.LOFI_RHODES)
+        val parsed = GeminiSongArchitect.parseSongProjectJson(
+            rawJson = aiJson,
+            fallback = base,
+            preferredPreset = SynthInstrumentPreset.PINOY_RNB
+        )
+        assertEquals("Manila Neon Rain", parsed.title)
+        assertEquals(96, parsed.bpm)
+        assertEquals(SynthInstrumentPreset.PINOY_RNB, parsed.preset)
+        assertEquals(16, parsed.kickSteps.size)
+        assertEquals(4, parsed.chords.size)
+        assertTrue(parsed.lyrics.contains("Ulan sa kalsada"))
+
+        val tempWav = File.createTempFile("clearcut_test_song", ".wav")
+        try {
+            val synth = AudioSynthEngine()
+            synth.renderToWavFile(parsed, tempWav, barsCount = 2)
+            assertTrue("Rendered WAV must exist and be substantial", tempWav.length() > 100_000L)
+            val header = tempWav.inputStream().use { it.readNBytes(12) }
+            assertEquals("RIFF", String(header, 0, 4, Charsets.US_ASCII))
+            assertEquals("WAVE", String(header, 8, 4, Charsets.US_ASCII))
+        } finally {
+            tempWav.delete()
+        }
     }
 }

@@ -5,12 +5,19 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.speech.tts.TextToSpeech
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ClearCutApp
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.VaultMediaEntity
 import com.example.engine.ai.NeuralModelState
+import com.example.engine.music.ChordSlot
+import com.example.engine.music.DrumTrack
+import com.example.engine.music.MusicPresets
+import com.example.engine.music.SongProject
+import com.example.engine.music.SynthInstrumentPreset
+import java.util.Locale
 import com.example.engine.inpaint.InpaintConfig
 import com.example.engine.inpaint.InpaintEngineMode
 import com.example.engine.inpaint.InpaintingEngine
@@ -78,6 +85,18 @@ data class DownloaderUiState(
     val errorMessage: String? = null
 )
 
+data class MusicStudioUiState(
+    val project: SongProject = MusicPresets.buildPreset(SynthInstrumentPreset.LOFI_RHODES),
+    val promptInput: String = "",
+    val isPlaying: Boolean = false,
+    val currentStep: Int = 0,
+    val currentBar: Int = 0,
+    val spectrumBars: FloatArray = FloatArray(32),
+    val isComposingAi: Boolean = false,
+    val exportProgress: Float? = null,
+    val isSpeakingLyrics: Boolean = false
+)
+
 class ClearCutViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as ClearCutApp
     private val repository = app.repository
@@ -87,6 +106,8 @@ class ClearCutViewModel(application: Application) : AndroidViewModel(application
     private val httpDownloader = app.httpTurboDownloader
     private val onnxMiganInpainter = app.onnxMiganInpainter
     private val geminiImageInpainter = app.geminiImageInpainter
+    private val geminiSongArchitect = app.geminiSongArchitect
+    private val audioSynthEngine = app.audioSynthEngine
 
     private val _studioState = MutableStateFlow(
         StudioUiState(neuralModelState = onnxMiganInpainter.modelState.value)
@@ -95,6 +116,9 @@ class ClearCutViewModel(application: Application) : AndroidViewModel(application
 
     private val _downloaderState = MutableStateFlow(DownloaderUiState())
     val downloaderState: StateFlow<DownloaderUiState> = _downloaderState.asStateFlow()
+
+    private val _musicState = MutableStateFlow(MusicStudioUiState())
+    val musicState: StateFlow<MusicStudioUiState> = _musicState.asStateFlow()
 
     val downloads: StateFlow<List<DownloadTaskEntity>> = repository.downloads
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -106,12 +130,43 @@ class ClearCutViewModel(application: Application) : AndroidViewModel(application
     private var frameExtractJob: Job? = null
     private var previewJob: Job? = null
     private var modelDownloadJob: Job? = null
+    private var ttsEngine: TextToSpeech? = null
+    private var ttsReady = false
 
     init {
         viewModelScope.launch {
             onnxMiganInpainter.modelState.collect { mState ->
                 _studioState.update { it.copy(neuralModelState = mState) }
             }
+        }
+        viewModelScope.launch {
+            audioSynthEngine.isPlaying.collect { playing ->
+                _musicState.update { it.copy(isPlaying = playing) }
+            }
+        }
+        viewModelScope.launch {
+            audioSynthEngine.currentStep.collect { step ->
+                _musicState.update { it.copy(currentStep = step) }
+            }
+        }
+        viewModelScope.launch {
+            audioSynthEngine.currentBar.collect { bar ->
+                _musicState.update { it.copy(currentBar = bar) }
+            }
+        }
+        viewModelScope.launch {
+            audioSynthEngine.spectrumBars.collect { bars ->
+                _musicState.update { it.copy(spectrumBars = bars) }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        audioSynthEngine.stopPlayback()
+        runCatching {
+            ttsEngine?.stop()
+            ttsEngine?.shutdown()
         }
     }
 
@@ -826,6 +881,248 @@ class ClearCutViewModel(application: Application) : AndroidViewModel(application
             }
         } catch (_: Exception) {
             uri.lastPathSegment
+        }
+    }
+
+    // --- Music & Song Maker Studio Actions ---
+
+    private fun commitProjectUpdate(transform: (SongProject) -> SongProject) {
+        _musicState.update { state ->
+            val updated = transform(state.project)
+            audioSynthEngine.updateLiveProject(updated)
+            state.copy(project = updated)
+        }
+    }
+
+    fun updateSongPrompt(prompt: String) {
+        _musicState.update { it.copy(promptInput = prompt) }
+    }
+
+    fun toggleMusicPlayback() {
+        if (audioSynthEngine.isPlaying.value) {
+            audioSynthEngine.stopPlayback()
+        } else {
+            audioSynthEngine.startPlayback(_musicState.value.project)
+        }
+    }
+
+    fun applyMusicPreset(preset: SynthInstrumentPreset) {
+        val currentLyrics = _musicState.value.project.lyrics
+        val newProj = MusicPresets.buildPreset(preset).copy(lyrics = currentLyrics)
+        audioSynthEngine.updateLiveProject(newProj)
+        _musicState.update { it.copy(project = newProj) }
+    }
+
+    fun updateMusicBpm(bpm: Int) {
+        commitProjectUpdate { it.copy(bpm = bpm.coerceIn(68, 168)) }
+    }
+
+    fun updateMusicSwing(swing: Float) {
+        commitProjectUpdate { it.copy(swing = swing.coerceIn(0f, 0.55f)) }
+    }
+
+    fun updateMusicReverb(reverb: Float) {
+        commitProjectUpdate { it.copy(reverb = reverb.coerceIn(0f, 0.85f)) }
+    }
+
+    fun updateMusicExportBars(bars: Int) {
+        commitProjectUpdate { it.copy(exportBars = bars.coerceIn(4, 32)) }
+    }
+
+    fun toggleDrumStep(track: DrumTrack, step: Int) {
+        if (step !in 0 until 16) return
+        commitProjectUpdate { p ->
+            when (track) {
+                DrumTrack.KICK -> p.copy(kickSteps = p.kickSteps.mapIndexed { idx, v -> if (idx == step) !v else v })
+                DrumTrack.SNARE -> p.copy(snareSteps = p.snareSteps.mapIndexed { idx, v -> if (idx == step) !v else v })
+                DrumTrack.HIHAT -> p.copy(hihatSteps = p.hihatSteps.mapIndexed { idx, v -> if (idx == step) !v else v })
+                DrumTrack.CLAP -> p.copy(clapSteps = p.clapSteps.mapIndexed { idx, v -> if (idx == step) !v else v })
+            }
+        }
+    }
+
+    fun cycleBassNote(step: Int) {
+        if (step !in 0 until 16) return
+        val pool = listOf(0, 36, 38, 39, 41, 43, 44, 46, 48)
+        commitProjectUpdate { p ->
+            val cur = p.bassMidi.getOrElse(step) { 0 }
+            val next = pool[(pool.indexOf(cur) + 1) % pool.size]
+            p.copy(bassMidi = p.bassMidi.mapIndexed { idx, v -> if (idx == step) next else v })
+        }
+    }
+
+    fun cycleLeadNote(step: Int) {
+        if (step !in 0 until 16) return
+        val pool = listOf(0, 67, 70, 72, 74, 75, 77, 79, 82, 84)
+        commitProjectUpdate { p ->
+            val cur = p.leadMidi.getOrElse(step) { 0 }
+            val next = pool[(pool.indexOf(cur) + 1) % pool.size]
+            p.copy(leadMidi = p.leadMidi.mapIndexed { idx, v -> if (idx == step) next else v })
+        }
+    }
+
+    fun cycleChordSlot(index: Int) {
+        val bank = listOf(
+            ChordSlot("Cm9", 48, listOf(0, 3, 7, 10, 14)),
+            ChordSlot("Abmaj7", 44, listOf(0, 4, 7, 11)),
+            ChordSlot("Fm7", 41, listOf(0, 3, 7, 10)),
+            ChordSlot("G7", 43, listOf(0, 4, 7, 10)),
+            ChordSlot("Ebmaj7", 39, listOf(0, 4, 7, 11)),
+            ChordSlot("Bb6", 46, listOf(0, 4, 7, 9)),
+            ChordSlot("Am7", 45, listOf(0, 3, 7, 10)),
+            ChordSlot("Fmaj7", 41, listOf(0, 4, 7, 11))
+        )
+        commitProjectUpdate { p ->
+            val cur = p.chords.getOrNull(index)
+            val idx = bank.indexOfFirst { it.symbol == cur?.symbol }
+            val next = bank[(idx + 1) % bank.size]
+            p.copy(chords = p.chords.mapIndexed { i, slot -> if (i == index) next else slot })
+        }
+    }
+
+    fun updateTrackMix(
+        drumMuted: Boolean? = null,
+        bassMuted: Boolean? = null,
+        chordsMuted: Boolean? = null,
+        leadMuted: Boolean? = null,
+        drumVolume: Float? = null,
+        bassVolume: Float? = null,
+        chordVolume: Float? = null,
+        leadVolume: Float? = null
+    ) {
+        commitProjectUpdate { p ->
+            p.copy(
+                drumMuted = drumMuted ?: p.drumMuted,
+                bassMuted = bassMuted ?: p.bassMuted,
+                chordsMuted = chordsMuted ?: p.chordsMuted,
+                leadMuted = leadMuted ?: p.leadMuted,
+                drumVolume = drumVolume ?: p.drumVolume,
+                bassVolume = bassVolume ?: p.bassVolume,
+                chordVolume = chordVolume ?: p.chordVolume,
+                leadVolume = leadVolume ?: p.leadVolume
+            )
+        }
+    }
+
+    fun updateLyrics(lyrics: String) {
+        commitProjectUpdate { it.copy(lyrics = lyrics) }
+    }
+
+    fun composeSongWithAi() {
+        val state = _musicState.value
+        if (state.isComposingAi) return
+        viewModelScope.launch {
+            _musicState.update { it.copy(isComposingAi = true) }
+            try {
+                val composed = geminiSongArchitect.composeSong(
+                    userPrompt = state.promptInput,
+                    preferredPreset = state.project.preset,
+                    existingProject = state.project
+                )
+                audioSynthEngine.updateLiveProject(composed)
+                _musicState.update {
+                    it.copy(
+                        project = composed,
+                        isComposingAi = false
+                    )
+                }
+                if (!audioSynthEngine.isPlaying.value) {
+                    audioSynthEngine.startPlayback(composed)
+                }
+                _studioState.update {
+                    it.copy(snackbarMessage = "AI Composed \"${composed.title}\" (${composed.bpm} BPM • ${composed.musicalKey})!")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _musicState.update { it.copy(isComposingAi = false) }
+                _studioState.update {
+                    it.copy(snackbarMessage = e.localizedMessage ?: "AI song composition failed.")
+                }
+            }
+        }
+    }
+
+    fun exportSongTrack(asM4a: Boolean) {
+        val state = _musicState.value
+        if (state.exportProgress != null) return
+        viewModelScope.launch {
+            val startMs = System.currentTimeMillis()
+            val ext = if (asM4a) "m4a" else "wav"
+            val mime = if (asM4a) "audio/mp4" else "audio/wav"
+            val tempOut = File(repository.getTempDir(), "song_${startMs}.$ext")
+            _musicState.update { it.copy(exportProgress = 0.02f) }
+            try {
+                if (asM4a) {
+                    audioSynthEngine.renderToM4aFile(state.project, tempOut) { pct ->
+                        _musicState.update { it.copy(exportProgress = pct) }
+                    }
+                } else {
+                    audioSynthEngine.renderToWavFile(state.project, tempOut) { pct ->
+                        _musicState.update { it.copy(exportProgress = pct) }
+                    }
+                }
+                val elapsed = System.currentTimeMillis() - startMs
+                val saved = repository.saveExportedAudio(
+                    tempAudioFile = tempOut,
+                    baseName = state.project.title,
+                    extension = ext,
+                    mimeType = mime,
+                    genreMode = "${state.project.preset.displayName} ${state.project.bpm}BPM",
+                    processingTimeMs = elapsed
+                )
+                _musicState.update { it.copy(exportProgress = null) }
+                _studioState.update {
+                    it.copy(snackbarMessage = "Exported ${saved.fileName} to Music & Vault!")
+                }
+            } catch (e: CancellationException) {
+                tempOut.delete()
+                _musicState.update { it.copy(exportProgress = null) }
+                throw e
+            } catch (e: Exception) {
+                tempOut.delete()
+                _musicState.update { it.copy(exportProgress = null) }
+                _studioState.update {
+                    it.copy(snackbarMessage = e.localizedMessage ?: "Audio export failed.")
+                }
+            }
+        }
+    }
+
+    fun toggleSpeakLyricsPreview() {
+        val speaking = _musicState.value.isSpeakingLyrics
+        if (speaking) {
+            runCatching { ttsEngine?.stop() }
+            _musicState.update { it.copy(isSpeakingLyrics = false) }
+            return
+        }
+
+        val cleanLyrics = _musicState.value.project.lyrics
+            .replace(Regex("\\[[^\\]]+]"), "")
+            .trim()
+        if (cleanLyrics.isBlank()) return
+
+        fun speakNow() {
+            val engine = ttsEngine ?: return
+            engine.setSpeechRate(0.95f)
+            engine.setPitch(1.02f)
+            engine.speak(cleanLyrics, TextToSpeech.QUEUE_FLUSH, null, "clearcut_lyrics_tts")
+            _musicState.update { it.copy(isSpeakingLyrics = true) }
+        }
+
+        if (ttsEngine != null && ttsReady) {
+            speakNow()
+        } else {
+            ttsEngine = TextToSpeech(app) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    ttsEngine?.language = Locale.getDefault()
+                    ttsReady = true
+                    speakNow()
+                } else {
+                    _musicState.update { it.copy(isSpeakingLyrics = false) }
+                    _studioState.update { it.copy(snackbarMessage = "Device voice engine unavailable.") }
+                }
+            }
         }
     }
 }
